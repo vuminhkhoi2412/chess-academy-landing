@@ -27,9 +27,9 @@ if (Astro.request.method === "POST") {
   for (const [name, value] of form.entries()) if (name.includes(".") && typeof value === "string") input[name] = value;
   draft = input;
   try {
-    if (intent === "review") changes = reviewPrices(db, input);
+    if (intent === "review") changes = await reviewPrices(db, input);
     else if (intent === "save") {
-      const saved = savePrices(db, input, actor);
+      const saved = await savePrices(db, input, actor);
       return Astro.redirect(`/admin/tuition?ok=${saved.length}`);
     }
   } catch (caught) {
@@ -40,8 +40,7 @@ if (Astro.request.method === "POST") {
 }
 
 const saved = Number(Astro.url.searchParams.get("ok") ?? 0);
-const tuition = loadTuition(db);
-const edits = lastEdits(db);
+const [tuition, edits] = await Promise.all([loadTuition(db), lastEdits(db)]);
 const vnd = (amount: number) => `${amount.toLocaleString("vi-VN")}đ`;
 const shown = (key: string, amount: number) => draft[key] ?? amount.toLocaleString("vi-VN");
 const field = "w-full min-w-28 border-2 border-slate-300 bg-white p-2 text-right tabular-nums focus:border-brand-600 focus:outline-none read-only:bg-slate-100";

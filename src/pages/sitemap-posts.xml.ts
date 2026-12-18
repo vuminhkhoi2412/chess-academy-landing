@@ -8,10 +8,11 @@ import { countPublished, listPublished } from "../server/posts";
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-export const GET: APIRoute = ({ site, url }) => {
+export const GET: APIRoute = async ({ site, url }) => {
   const origin = site ?? url;
   const db = getDb();
-  const posts = listPublished(db, 1, Math.max(1, countPublished(db)));
+  const total = await countPublished(db);
+  const posts = await listPublished(db, 1, Math.max(1, total));
   const entries = [
     ...(posts.length ? [`<url><loc>${esc(new URL("/news", origin).href)}</loc></url>`] : []),
     ...posts.map(

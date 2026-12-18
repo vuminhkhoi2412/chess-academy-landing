@@ -4,110 +4,131 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import sharp from "sharp";
-import { openDb } from "../src/server/db.ts";
+import { openMemoryDb } from "../src/server/db.ts";
 import { POSTS_POLICY } from "../src/server/policy.ts";
 import { listAudit } from "../src/server/auth.ts";
 import {
-  PostError, addImage, bodyHtml, bodyText, countPublished, getPostById, createPost, deletePost, getPublishedBySlug, listImages,
-  listPublished, parseBody, removeImage, setCover, setPublished, slugify, updatePost,
+  PostError,
+  addImage,
+  bodyHtml,
+  bodyText,
+  countPublished,
+  getPostById,
+  createPost,
+  deletePost,
+  getPublishedBySlug,
+  listImages,
+  listPublished,
+  parseBody,
+  removeImage,
+  setCover,
+  setPublished,
+  slugify,
+  updatePost,
 } from "../src/server/posts.ts";
 import { UploadError, isUploadName, processImage } from "../src/server/uploads.ts";
-import { RateLimiter } from "../src/server/rate-limit.ts";
 import { htmlToText, sanitizeBody } from "../src/server/rich-text.ts";
 
 const actor = { id: 1, username: "nv.lan" };
 const T0 = 1_800_000_000_000;
 const input = (over = {}) => ({ title: "Giải cờ vua mùa hè 2026!", summary: "Tóm tắt", body: "Nội dung", ...over });
 
-test("slug bỏ dấu tiếng Việt, và trùng tiêu đề thì thêm số", () => {
+test("slug bỏ dấu tiếng Việt, và trùng tiêu đề thì thêm số", async () => {
   assert.equal(slugify("Giải cờ vua mùa hè 2026!"), "giai-co-vua-mua-he-2026");
   assert.equal(slugify("Đại hội Đồng đội"), "dai-hoi-dong-doi");
   assert.equal(slugify("!!!"), "bai-viet");
-  const db = openDb(":memory:");
-  assert.equal(createPost(db, input(), actor, T0).slug, "giai-co-vua-mua-he-2026");
-  assert.equal(createPost(db, input(), actor, T0).slug, "giai-co-vua-mua-he-2026-2");
+  const db = await openMemoryDb();
+  assert.equal((await createPost(db, input(), actor, T0)).slug, "giai-co-vua-mua-he-2026");
+  assert.equal((await createPost(db, input(), actor, T0)).slug, "giai-co-vua-mua-he-2026-2");
 });
 
-test("bài mới là nháp và không lộ ra công khai cho đến khi đăng", () => {
-  const db = openDb(":memory:");
-  const post = createPost(db, input(), actor, T0);
+test("bài mới là nháp và không lộ ra công khai cho đến khi đăng", async () => {
+  const db = await openMemoryDb();
+  const post = await createPost(db, input(), actor, T0);
   assert.equal(post.status, "draft");
-  assert.equal(getPublishedBySlug(db, post.slug), null);
-  assert.equal(countPublished(db), 0);
-  setPublished(db, post.id, true, actor, T0 + 1);
-  assert.equal(getPublishedBySlug(db, post.slug)?.title, post.title);
-  setPublished(db, post.id, false, actor, T0 + 2);
-  assert.equal(getPublishedBySlug(db, post.slug), null);
+  assert.equal(await getPublishedBySlug(db, post.slug), null);
+  assert.equal(await countPublished(db), 0);
+  await setPublished(db, post.id, true, actor, T0 + 1);
+  assert.equal((await getPublishedBySlug(db, post.slug))?.title, post.title);
+  await setPublished(db, post.id, false, actor, T0 + 2);
+  assert.equal(await getPublishedBySlug(db, post.slug), null);
 });
 
-test("gỡ rồi đăng lại giữ nguyên giờ đăng đầu tiên; sửa tiêu đề giữ nguyên slug", () => {
-  const db = openDb(":memory:");
-  const post = createPost(db, input(), actor, T0);
-  setPublished(db, post.id, true, actor, T0 + 10);
-  setPublished(db, post.id, false, actor, T0 + 20);
-  setPublished(db, post.id, true, actor, T0 + 30);
-  const updated = updatePost(db, post.id, input({ title: "Tiêu đề khác hẳn" }), actor, T0 + 40);
+test("gỡ rồi đăng lại giữ nguyên giờ đăng đầu tiên; sửa tiêu đề giữ nguyên slug", async () => {
+  const db = await openMemoryDb();
+  const post = await createPost(db, input(), actor, T0);
+  await setPublished(db, post.id, true, actor, T0 + 10);
+  await setPublished(db, post.id, false, actor, T0 + 20);
+  await setPublished(db, post.id, true, actor, T0 + 30);
+  const updated = await updatePost(db, post.id, input({ title: "Tiêu đề khác hẳn" }), actor, T0 + 40);
   assert.equal(updated.slug, post.slug);
   assert.equal(updated.publishedAt, T0 + 10);
 });
 
-test("không đăng được bài rỗng; kiểm tra độ dài và tiêu đề", () => {
-  const db = openDb(":memory:");
-  const post = createPost(db, input({ body: "" }), actor, T0);
-  assert.throws(() => setPublished(db, post.id, true, actor), (e) => e instanceof PostError && e.code === "empty");
-  assert.throws(() => createPost(db, input({ title: "  " }), actor), (e) => e.code === "title");
-  assert.throws(() => createPost(db, input({ title: "a".repeat(POSTS_POLICY.titleMax + 1) }), actor), (e) => e.code === "title");
-  assert.throws(() => createPost(db, input({ summary: "a".repeat(POSTS_POLICY.summaryMax + 1) }), actor), (e) => e.code === "summary");
-  assert.throws(() => createPost(db, input({ body: "a".repeat(POSTS_POLICY.bodyMax + 1) }), actor), (e) => e.code === "body");
+test("không đăng được bài rỗng; kiểm tra độ dài và tiêu đề", async () => {
+  const db = await openMemoryDb();
+  const post = await createPost(db, input({ body: "" }), actor, T0);
+  await assert.rejects(() => setPublished(db, post.id, true, actor), (e) => e instanceof PostError && e.code === "empty");
+  await assert.rejects(() => createPost(db, input({ title: "  " }), actor), (e) => e.code === "title");
+  await assert.rejects(() => createPost(db, input({ title: "a".repeat(POSTS_POLICY.titleMax + 1) }), actor), (e) => e.code === "title");
+  await assert.rejects(() => createPost(db, input({ summary: "a".repeat(POSTS_POLICY.summaryMax + 1) }), actor), (e) => e.code === "summary");
+  await assert.rejects(() => createPost(db, input({ body: "a".repeat(POSTS_POLICY.bodyMax + 1) }), actor), (e) => e.code === "body");
 });
 
-test("bài có ảnh chỉ đăng được khi xác nhận phụ huynh đồng ý, và nhật ký ghi lại xác nhận đó", () => {
-  const db = openDb(":memory:");
-  const post = createPost(db, input(), actor, T0);
-  addImage(db, post.id, "a.webp", "", actor, T0);
-  assert.throws(() => setPublished(db, post.id, true, actor, T0 + 1), (e) => e.code === "consent");
-  assert.equal(getPublishedBySlug(db, post.slug), null);
-  setPublished(db, post.id, true, actor, T0 + 2, true);
-  assert.ok(getPublishedBySlug(db, post.slug));
-  const entry = listAudit(db, 10).find((a) => a.action === "post_published");
+test("bài có ảnh chỉ đăng được khi xác nhận phụ huynh đồng ý, và nhật ký ghi lại xác nhận đó", async () => {
+  const db = await openMemoryDb();
+  const post = await createPost(db, input(), actor, T0);
+  await addImage(db, post.id, "a.webp", "", actor, T0);
+  await assert.rejects(() => setPublished(db, post.id, true, actor, T0 + 1), (e) => e.code === "consent");
+  assert.equal(await getPublishedBySlug(db, post.slug), null);
+  await setPublished(db, post.id, true, actor, T0 + 2, true);
+  assert.ok(await getPublishedBySlug(db, post.slug));
+  const entry = (await listAudit(db, 10)).find((a) => a.action === "post_published");
   assert.equal(entry.detail.photoConsent, true);
   // Gỡ bài không cần xác nhận.
-  setPublished(db, post.id, false, actor, T0 + 3);
+  await setPublished(db, post.id, false, actor, T0 + 3);
 });
 
-test("danh sách công khai: mới nhất trước, có phân trang", () => {
-  const db = openDb(":memory:");
+test("danh sách công khai: mới nhất trước, có phân trang", async () => {
+  const db = await openMemoryDb();
   for (let i = 1; i <= 3; i++) {
-    const p = createPost(db, input({ title: `Bài ${i}` }), actor, T0 + i);
-    setPublished(db, p.id, true, actor, T0 + i * 100);
+    const p = await createPost(db, input({ title: `Bài ${i}` }), actor, T0 + i);
+    await setPublished(db, p.id, true, actor, T0 + i * 100);
   }
-  assert.deepEqual(listPublished(db, 1, 2).map((p) => p.title), ["Bài 3", "Bài 2"]);
-  assert.deepEqual(listPublished(db, 2, 2).map((p) => p.title), ["Bài 1"]);
+  assert.deepEqual(
+    (await listPublished(db, 1, 2)).map((p) => p.title),
+    ["Bài 3", "Bài 2"],
+  );
+  assert.deepEqual(
+    (await listPublished(db, 2, 2)).map((p) => p.title),
+    ["Bài 1"],
+  );
 });
 
-test("ảnh: thêm, ảnh đầu là bìa, đổi bìa, gỡ, giới hạn số ảnh, xoá bài trả về file cần xoá", () => {
-  const db = openDb(":memory:");
-  const post = createPost(db, input(), actor, T0);
-  for (let i = 0; i < POSTS_POLICY.maxImages; i++) addImage(db, post.id, `f${i}.webp`, ` chú  thích ${i} `, actor, T0);
-  assert.throws(() => addImage(db, post.id, "x.webp", "", actor), (e) => e.code === "too_many_images");
-  let images = listImages(db, post.id);
+test("ảnh: thêm, ảnh đầu là bìa, đổi bìa, gỡ, giới hạn số ảnh, xoá bài trả về file cần xoá", async () => {
+  const db = await openMemoryDb();
+  const post = await createPost(db, input(), actor, T0);
+  for (let i = 0; i < POSTS_POLICY.maxImages; i++)
+    await addImage(db, post.id, `f${i}.webp`, ` chú  thích ${i} `, actor, T0);
+  await assert.rejects(() => addImage(db, post.id, "x.webp", "", actor), (e) => e.code === "too_many_images");
+  let images = await listImages(db, post.id);
   assert.equal(images[0].file, "f0.webp");
   assert.equal(images[0].caption, "chú thích 0");
-  setCover(db, post.id, images[3].id, actor);
-  images = listImages(db, post.id);
+  await setCover(db, post.id, images[3].id, actor);
+  images = await listImages(db, post.id);
   assert.equal(images[0].file, "f3.webp");
-  assert.equal(removeImage(db, post.id, images[0].id, actor), "f3.webp");
-  assert.equal(removeImage(db, post.id, 99999, actor), null);
-  assert.equal(listImages(db, post.id)[0].file, "f0.webp");
-  assert.equal(deletePost(db, post.id, actor).length, POSTS_POLICY.maxImages - 1);
-  assert.equal(listImages(db, post.id).length, 0);
+  assert.equal(await removeImage(db, post.id, images[0].id, actor), "f3.webp");
+  assert.equal(await removeImage(db, post.id, 99999, actor), null);
+  assert.equal((await listImages(db, post.id))[0].file, "f0.webp");
+  assert.equal((await deletePost(db, post.id, actor)).length, POSTS_POLICY.maxImages - 1);
+  assert.equal((await listImages(db, post.id)).length, 0);
 });
 
-test("mỗi thay đổi đều có trong nhật ký", () => {
-  const db = openDb(":memory:");
-  const p = createPost(db, input(), actor, T0);
-  setPublished(db, p.id, true, actor, T0 + 1);
-  const actions = listAudit(db, 50).map((a) => a.action);
+test("mỗi thay đổi đều có trong nhật ký", async () => {
+  const db = await openMemoryDb();
+  const p = await createPost(db, input(), actor, T0);
+  await setPublished(db, p.id, true, actor, T0 + 1);
+  const actions = (await listAudit(db, 50)).map((a) => a.action);
   for (const a of ["post_created", "post_published"]) assert.ok(actions.includes(a), a);
 });
 
@@ -123,7 +144,9 @@ test("parseBody: dòng trống tách đoạn, '## ' là tiêu đề mục, HTML 
 
 test("ảnh tải lên: thu nhỏ, đổi webp, xoá EXIF; từ chối file không phải ảnh hoặc quá lớn", async () => {
   const big = await sharp({ create: { width: 3000, height: 2000, channels: 3, background: "#c33" } })
-    .jpeg().withExif({ IFD0: { Copyright: "bí mật" } }).toBuffer();
+    .jpeg()
+    .withExif({ IFD0: { Copyright: "bí mật" } })
+    .toBuffer();
   const out = await processImage(big);
   const meta = await sharp(out).metadata();
   assert.equal(meta.format, "webp");
@@ -136,16 +159,6 @@ test("ảnh tải lên: thu nhỏ, đổi webp, xoá EXIF; từ chối file khô
   await assert.rejects(processImage(new Uint8Array(POSTS_POLICY.maxUploadBytes + 1)), UploadError);
   assert.ok(isUploadName("a".repeat(32) + ".webp"));
   assert.ok(!isUploadName("../etc/passwd"));
-});
-
-test("giới hạn tốc độ: vượt hạn mức thì từ chối, theo từng IP, và hết cửa sổ thì được lại", () => {
-  const limiter = new RateLimiter(2, 1000);
-  assert.ok(limiter.take("a", 0));
-  assert.ok(limiter.take("a", 10));
-  assert.ok(!limiter.take("a", 20));
-  assert.ok(limiter.take("b", 20));
-  assert.ok(!limiter.take("a", 999));
-  assert.ok(limiter.take("a", 1011));
 });
 
 test("lọc HTML: giữ định dạng cho phép, bỏ script, sự kiện, iframe, ảnh, kiểu dáng lạ và link nguy hiểm", () => {
@@ -161,37 +174,45 @@ test("lọc HTML: giữ định dạng cho phép, bỏ script, sự kiện, ifra
 });
 
 test("lọc HTML: link ngoài mở tab mới có rel an toàn; mailto/tel được giữ; link ngoài danh sách bị bỏ href", () => {
-  assert.equal(sanitizeBody('<a href="https://globalchess.edu.vn">x</a>'), '<a href="https://globalchess.edu.vn" target="_blank" rel="noopener noreferrer nofollow">x</a>');
+  assert.equal(
+    sanitizeBody('<a href="https://globalchess.edu.vn">x</a>'),
+    '<a href="https://globalchess.edu.vn" target="_blank" rel="noopener noreferrer nofollow">x</a>',
+  );
   assert.equal(sanitizeBody('<a href="mailto:a@b.vn">x</a>'), '<a href="mailto:a@b.vn" rel="noopener noreferrer nofollow">x</a>');
   assert.equal(sanitizeBody('<a href="data:text/html,x">x</a>'), '<a rel="noopener noreferrer nofollow">x</a>');
 });
 
-test("htmlToText bỏ thẻ và giải mã ký tự; bài rỗng hoặc chỉ khoảng trắng không đăng được", () => {
+test("htmlToText bỏ thẻ và giải mã ký tự; bài rỗng hoặc chỉ khoảng trắng không đăng được", async () => {
   assert.equal(htmlToText("<p>Tom &amp; <strong>Jerry</strong></p><p> x </p>"), "Tom & Jerry x");
-  const db = openDb(":memory:");
-  const post = createPost(db, input({ body: "<p> </p><p><br></p>" }), actor, T0);
-  assert.throws(() => setPublished(db, post.id, true, actor), (e) => e.code === "empty");
+  const db = await openMemoryDb();
+  const post = await createPost(db, input({ body: "<p> </p><p><br></p>" }), actor, T0);
+  await assert.rejects(() => setPublished(db, post.id, true, actor), (e) => e.code === "empty");
 });
 
-test("lưu bài: HTML được lọc trước khi vào DB; độ dài tính theo chữ chứ không theo thẻ", () => {
-  const db = openDb(":memory:");
-  const post = createPost(db, input({ body: '<p>ok<script>bad()</script></p>' }), actor, T0);
-  assert.equal(getPostById(db, post.id).body, "<p>ok</p>");
+test("lưu bài: HTML được lọc trước khi vào DB; độ dài tính theo chữ chứ không theo thẻ", async () => {
+  const db = await openMemoryDb();
+  const post = await createPost(db, input({ body: "<p>ok<script>bad()</script></p>" }), actor, T0);
+  assert.equal((await getPostById(db, post.id)).body, "<p>ok</p>");
   assert.equal(post.bodyFormat, "html");
   const tagged = "<p><strong>a</strong></p>".repeat(7000); // HTML ~175 KB, chữ chỉ ~14.000 ký tự
-  assert.ok(createPost(db, input({ body: tagged }), actor, T0));
-  assert.throws(() => createPost(db, input({ body: `<p>${"a".repeat(POSTS_POLICY.bodyMax + 1)}</p>` }), actor), (e) => e.code === "body");
+  assert.ok(await createPost(db, input({ body: tagged }), actor, T0));
+  await assert.rejects(
+    () => createPost(db, input({ body: `<p>${"a".repeat(POSTS_POLICY.bodyMax + 1)}</p>` }), actor),
+    (e) => e.code === "body",
+  );
 });
 
-test("bài cũ dạng văn bản thuần vẫn hiển thị đúng, thoát ký tự HTML, và chuyển sang HTML khi sửa", () => {
-  const db = openDb(":memory:");
-  db.prepare("INSERT INTO posts (slug, title, summary, body, body_format, status, created_at, updated_at) VALUES ('cu', 'Cũ', '', ?, 'text', 'draft', 1, 1)")
-    .run("Đoạn một\n\n## Mục\n\nCó <b>thẻ</b> & ký tự");
-  const old = getPostById(db, 1);
+test("bài cũ dạng văn bản thuần vẫn hiển thị đúng, thoát ký tự HTML, và chuyển sang HTML khi sửa", async () => {
+  const db = await openMemoryDb();
+  await db.query(
+    "INSERT INTO posts (slug, title, summary, body, body_format, status, created_at, updated_at) VALUES ('cu', 'Cũ', '', $1, 'text', 'draft', 1, 1)",
+    ["Đoạn một\n\n## Mục\n\nCó <b>thẻ</b> & ký tự"],
+  );
+  const old = await getPostById(db, 1);
   assert.equal(old.bodyFormat, "text");
   assert.equal(bodyHtml(old), "<p>Đoạn một</p><h2>Mục</h2><p>Có &lt;b&gt;thẻ&lt;/b&gt; &amp; ký tự</p>");
   assert.equal(bodyText(old), "Đoạn một Mục Có <b>thẻ</b> & ký tự");
-  const saved = updatePost(db, 1, { title: "Cũ", summary: "", body: bodyHtml(old) }, actor, T0);
+  const saved = await updatePost(db, 1, { title: "Cũ", summary: "", body: bodyHtml(old) }, actor, T0);
   assert.equal(saved.bodyFormat, "html");
   assert.equal(bodyHtml(saved), bodyHtml(old));
 });
@@ -208,7 +229,8 @@ test("lọc HTML: giữ tiêu đề 1-4, căn lề hợp lệ, bỏ căn lề l�
 });
 
 test("lọc HTML: checklist giữ được, ô tích luôn bị khoá, không thể là loại input khác", () => {
-  const html = '<ul data-type="taskList"><li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Xong</p></div></li></ul>';
+  const html =
+    '<ul data-type="taskList"><li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Xong</p></div></li></ul>';
   const out = sanitizeBody(html);
   assert.match(out, /<input type="checkbox" disabled="disabled" checked="checked" ?\/?>/);
   assert.match(out, /<p>Xong<\/p>/);

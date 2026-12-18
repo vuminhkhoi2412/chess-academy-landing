@@ -44,16 +44,16 @@ if (Astro.request.method === "POST") {
         // Bước xác nhận chạy ở server: không phụ thuộc JavaScript trên trình duyệt.
         confirming = key;
       } else {
-        setFlag(db, key, enabled, actor);
+        await setFlag(db, key, enabled, actor);
         return Astro.redirect(`/admin/features?ok=${enabled ? "on" : "off"}`);
       }
     } else if (intent === "banner") {
       draftBanner = String(form.get("text") ?? "");
-      setBannerText(db, draftBanner, actor);
+      await setBannerText(db, draftBanner, actor);
       return Astro.redirect("/admin/features?ok=banner");
     } else if (intent === "engine") {
       draftEngine = { level: String(form.get("level") ?? ""), side: String(form.get("side") ?? "") };
-      setEngineSettings(db, draftEngine.level, draftEngine.side, actor);
+      await setEngineSettings(db, draftEngine.level, draftEngine.side, actor);
       return Astro.redirect("/admin/features?ok=engine");
     }
   } catch (caught) {
@@ -70,9 +70,9 @@ const DONE: Record<string, string> = {
   engine: "Đã lưu cài đặt máy đối thủ. Ván mới trên trang chủ sẽ theo cài đặt này.",
 };
 const done = DONE[Astro.url.searchParams.get("ok") ?? ""] ?? "";
-const states = listFlagStates(db);
-const bannerText = draftBanner ?? getBannerText(db);
-const engine = draftEngine ?? getEngineSettings(db);
+const states = await listFlagStates(db);
+const bannerText = draftBanner ?? (await getBannerText(db));
+const engine = draftEngine ?? (await getEngineSettings(db));
 const confirmDef = states.find((state) => state.def.key === confirming)?.def;
 const choice = "min-h-12 px-5 font-bold border-2";
 ---

@@ -18,6 +18,7 @@ import { BRAND_INFO, BRANCHES, CURRICULUM_PROGRAMS } from "../../data/courses";
 import HeroPhoto from "./HeroPhoto.astro";
 import coach from "../../assets/images/gallery-coach-student.jpg";
 import type { Slide } from "../../server/slides";
+import { uploadUrl } from "../../server/uploads";
 
 interface Props {
   /** Form đăng ký đang mở: nút chính dẫn tới form học thử; tắt thì dẫn tới bảng học phí. */
@@ -34,7 +35,7 @@ const { enrolment, puzzle, engine, slides = [] } = Astro.props;
 const cta = { label: enrolment ? "Đăng ký học thử miễn phí" : "Xem học phí", href: enrolment ? "/trial" : "/courses#pricing" };
 
 const SLIDES = slides.map((slide) => ({
-  image: `/uploads/${slide.file}`,
+  image: uploadUrl(slide.file),
   alt: slide.alt,
   layout: slide.layout,
   link: slide.link,

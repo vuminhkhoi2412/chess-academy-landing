@@ -18,13 +18,15 @@ import { getSiteConfig, getHomeSlides, getHomeNews, getNewsCategories, getTuitio
 import { BRAND_INFO, BRANCHES, TUITION_PROGRAMS, TESTIMONIALS } from "../data/courses";
 
 // Cấu hình bật/tắt đọc ở MỖI request (trang này chạy trên server), nên đổi trong /admin có hiệu lực ngay.
-const { flags, banner, engine } = getSiteConfig();
-const homeNews = getHomeNews(4);
+const [{ flags, banner, engine }, homeNews, newsCategories, slides, tuition] = await Promise.all([
+  getSiteConfig(),
+  getHomeNews(4),
+  getNewsCategories(),
+  getHomeSlides(),
+  getTuition(),
+]);
 // Thẻ "Giải đấu & Sự kiện": bài mới nhất của mục có mã "events" (nếu mục còn và đã có bài).
 const eventPanel = homeNews.find((panel) => panel.slug === "events");
-const newsCategories = getNewsCategories();
-const slides = getHomeSlides();
-const tuition = getTuition();
 
 // Hết nhận xét thật thì không được đăng trang (thay cho ô TODO cũ).
 if (TESTIMONIALS.length === 0) throw new Error("TESTIMONIALS đang rỗng: cần ít nhất một nhận xét thật của phụ huynh.");

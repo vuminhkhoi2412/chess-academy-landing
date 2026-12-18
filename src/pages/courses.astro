@@ -13,9 +13,7 @@ import PricingAndCheckout from "../components/PricingAndCheckout";
 import { BRAND_INFO } from "../data/courses";
 import { getSiteConfig, getNewsCategories, getTuition } from "../server/site-config";
 
-const { flags } = getSiteConfig();
-const newsCategories = getNewsCategories();
-const tuition = getTuition();
+const [{ flags }, newsCategories, tuition] = await Promise.all([getSiteConfig(), getNewsCategories(), getTuition()]);
 ---
 
 <Layout

@@ -48,14 +48,14 @@ function labelOf(key: string): string {
   return `${head} · ${LEVEL_FIELDS.find((f) => f.field === field)?.label ?? field}`;
 }
 
-function overrides(db: Db): Map<string, number> {
-  const rows = db.prepare("SELECT key, amount FROM tuition_prices").all() as Array<{ key: string; amount: number }>;
-  return new Map(rows.map((row) => [row.key, row.amount]));
+async function overrides(db: Db): Promise<Map<string, number>> {
+  const rows = await db.query<{ key: string; amount: number | string }>("SELECT key, amount FROM tuition_prices");
+  return new Map(rows.map((row) => [row.key, Number(row.amount)]));
 }
 
 /** Giá hiện hành: giá khởi tạo, đè bằng giá đã sửa trong DB. */
-export function loadTuition(db: Db): Tuition {
-  const saved = overrides(db);
+export async function loadTuition(db: Db): Promise<Tuition> {
+  const saved = await overrides(db);
   return {
     levels: TUITION_LEVELS.map((level) => {
       const next = { ...level };
@@ -69,7 +69,9 @@ export function loadTuition(db: Db): Tuition {
 /** Mọi khoá giá theo thứ tự trên màn hình, kèm giá hiện hành. */
 export function priceKeys(tuition: Tuition): Array<{ key: string; amount: number }> {
   return [
-    ...tuition.levels.flatMap((level) => LEVEL_FIELDS.map(({ field }) => ({ key: levelKey(level.code, field), amount: level[field] }))),
+    ...tuition.levels.flatMap((level) =>
+      LEVEL_FIELDS.map(({ field }) => ({ key: levelKey(level.code, field), amount: level[field] })),
+    ),
     ...tuition.extras.map((fee) => ({ key: extraKey(fee.id), amount: fee.amount })),
   ];
 }
@@ -84,8 +86,8 @@ function parseAmount(raw: string): number | null {
  * Kiểm tra giá nhập vào và trả về những giá thực sự đổi. `input` là khoá giá → chuỗi người dùng gõ;
  * khoá thiếu thì giữ giá hiện hành, khoá lạ bị bỏ qua. Ném TuitionError nếu có giá sai hoặc không có gì đổi.
  */
-export function reviewPrices(db: Db, input: Record<string, string>): PriceChange[] {
-  const current = loadTuition(db);
+export async function reviewPrices(db: Db, input: Record<string, string>): Promise<PriceChange[]> {
+  const current = await loadTuition(db);
   const next = new Map(priceKeys(current).map(({ key, amount }) => [key, amount]));
   const before = new Map(next);
 
@@ -104,8 +106,10 @@ export function reviewPrices(db: Db, input: Record<string, string>): PriceChange
   // Chặn nhầm lẫn rõ ràng: gói 24 buổi rẻ hơn 12 buổi, hoặc 1 kèm 2 đắt hơn 1 kèm 1.
   for (const level of current.levels) {
     const get = (field: LevelField) => next.get(levelKey(level.code, field))!;
-    if (get("group24") <= get("group12")) throw new TuitionError("order", `${level.code}: giá 24 buổi phải cao hơn giá 12 buổi.`);
-    if (get("oneOnOne") <= get("oneOnTwo")) throw new TuitionError("order", `${level.code}: giá 1 kèm 1 phải cao hơn giá 1 kèm 2.`);
+    if (get("group24") <= get("group12"))
+      throw new TuitionError("order", `${level.code}: giá 24 buổi phải cao hơn giá 12 buổi.`);
+    if (get("oneOnOne") <= get("oneOnTwo"))
+      throw new TuitionError("order", `${level.code}: giá 1 kèm 1 phải cao hơn giá 1 kèm 2.`);
   }
 
   const changes = [...before]
@@ -116,32 +120,30 @@ export function reviewPrices(db: Db, input: Record<string, string>): PriceChange
 }
 
 /** Lưu các giá đã đổi (cùng một giao dịch) và ghi nhật ký từng giá: cũ → mới. */
-export function savePrices(db: Db, input: Record<string, string>, actor: Actor, now: number = Date.now()): PriceChange[] {
-  const changes = reviewPrices(db, input);
-  db.exec("BEGIN");
-  try {
-    const upsert = db.prepare(
-      `INSERT INTO tuition_prices (key, amount, updated_at, updated_by) VALUES (?, ?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET amount = excluded.amount, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-    );
+export async function savePrices(
+  db: Db,
+  input: Record<string, string>,
+  actor: Actor,
+  now: number = Date.now(),
+): Promise<PriceChange[]> {
+  const changes = await reviewPrices(db, input);
+  await db.transaction(async (tx) => {
+    const upsertSql = `INSERT INTO tuition_prices (key, amount, updated_at, updated_by) VALUES ($1, $2, $3, $4)
+       ON CONFLICT(key) DO UPDATE SET amount = EXCLUDED.amount, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`;
     for (const change of changes) {
-      upsert.run(change.key, change.to, now, actor.username);
-      audit(db, actor, "price_changed", change.label, { key: change.key, from: change.from, to: change.to }, now);
+      await tx.query(upsertSql, [change.key, change.to, now, actor.username]);
+      await audit(tx, actor, "price_changed", change.label, { key: change.key, from: change.from, to: change.to }, now);
     }
-    db.exec("COMMIT");
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
+  });
   return changes;
 }
 
 /** Lần sửa gần nhất của từng khoá giá, để hiện "ai sửa, lúc nào" cạnh ô nhập. */
-export function lastEdits(db: Db): Map<string, { at: number; by: string | null }> {
-  const rows = db.prepare("SELECT key, updated_at, updated_by FROM tuition_prices").all() as Array<{
+export async function lastEdits(db: Db): Promise<Map<string, { at: number; by: string | null }>> {
+  const rows = await db.query<{
     key: string;
-    updated_at: number;
+    updated_at: number | string;
     updated_by: string | null;
-  }>;
-  return new Map(rows.map((row) => [row.key, { at: row.updated_at, by: row.updated_by }]));
+  }>("SELECT key, updated_at, updated_by FROM tuition_prices");
+  return new Map(rows.map((row) => [row.key, { at: Number(row.updated_at), by: row.updated_by }]));
 }

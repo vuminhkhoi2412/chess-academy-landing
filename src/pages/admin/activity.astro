@@ -56,7 +56,7 @@ function describe(action: string, detail: Record<string, unknown> | null): strin
   return "";
 }
 
-const rows = listAudit(getDb(), 200);
+const rows = await listAudit(getDb(), 200);
 ---
 
 <AdminLayout title="Nhật ký thay đổi" active="activity" user={me}>

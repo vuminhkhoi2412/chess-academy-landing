@@ -33,43 +33,43 @@ export interface CategoryWithCount extends Category {
 type Row = Record<string, unknown>;
 
 const toCategory = (r: Row): Category => ({
-  id: r.id as number,
+  id: Number(r.id),
   slug: r.slug as string,
   name: r.name as string,
-  position: r.position as number,
+  position: Number(r.position),
 });
 
-export function listCategories(db: Db): Category[] {
-  return (db.prepare("SELECT * FROM categories ORDER BY position, id").all() as Row[]).map(toCategory);
+export async function listCategories(db: Db): Promise<Category[]> {
+  const rows = await db.query("SELECT * FROM categories ORDER BY position, id");
+  return rows.map(toCategory);
 }
 
-export function getCategory(db: Db, id: number): Category | null {
-  const r = db.prepare("SELECT * FROM categories WHERE id = ?").get(id) as Row | undefined;
+export async function getCategory(db: Db, id: number): Promise<Category | null> {
+  const r = await db.queryOne("SELECT * FROM categories WHERE id = $1", [id]);
   return r ? toCategory(r) : null;
 }
 
-export function getCategoryBySlug(db: Db, slug: string): Category | null {
-  const r = db.prepare("SELECT * FROM categories WHERE slug = ?").get(slug) as Row | undefined;
+export async function getCategoryBySlug(db: Db, slug: string): Promise<Category | null> {
+  const r = await db.queryOne("SELECT * FROM categories WHERE slug = $1", [slug]);
   return r ? toCategory(r) : null;
 }
 
 /** Mọi mục kèm số bài, theo thứ tự hiển thị. */
-export function listCategoriesWithCounts(db: Db): CategoryWithCount[] {
-  const rows = db
-    .prepare(
-      `SELECT c.*,
-              COUNT(p.id) AS total,
-              COALESCE(SUM(p.status = 'published'), 0) AS published
-         FROM categories c LEFT JOIN posts p ON p.category_id = c.id
-        GROUP BY c.id ORDER BY c.position, c.id`,
-    )
-    .all() as Row[];
-  return rows.map((r) => ({ ...toCategory(r), published: r.published as number, total: r.total as number }));
+export async function listCategoriesWithCounts(db: Db): Promise<CategoryWithCount[]> {
+  const rows = await db.query(
+    `SELECT c.*,
+            COUNT(p.id) AS total,
+            COUNT(p.id) FILTER (WHERE p.status = 'published') AS published
+       FROM categories c LEFT JOIN posts p ON p.category_id = c.id
+      GROUP BY c.id ORDER BY c.position, c.id`,
+  );
+  return rows.map((r) => ({ ...toCategory(r), published: Number(r.published), total: Number(r.total) }));
 }
 
 /** Các mục đã có bài đăng, theo thứ tự hiển thị: quyết định menu, thanh lọc và khối tin hiện gì. */
-export const listPublishedCategories = (db: Db): CategoryWithCount[] =>
-  listCategoriesWithCounts(db).filter((category) => category.published > 0);
+export async function listPublishedCategories(db: Db): Promise<CategoryWithCount[]> {
+  return (await listCategoriesWithCounts(db)).filter((category) => category.published > 0);
+}
 
 function cleanName(raw: string): string {
   const name = raw.replace(/\s+/g, " ").trim();
@@ -79,54 +79,82 @@ function cleanName(raw: string): string {
   return name;
 }
 
-function sameName(db: Db, name: string, exceptId = 0): boolean {
-  return listCategories(db).some((c) => c.id !== exceptId && c.name.toLowerCase() === name.toLowerCase());
+async function sameName(db: Db, name: string, exceptId = 0): Promise<boolean> {
+  return (await listCategories(db)).some((c) => c.id !== exceptId && c.name.toLowerCase() === name.toLowerCase());
 }
 
-export function createCategory(db: Db, rawName: string, actor: Actor, now: number = Date.now()): Category {
+export async function createCategory(db: Db, rawName: string, actor: Actor, now: number = Date.now()): Promise<Category> {
   const name = cleanName(rawName);
-  if (listCategories(db).length >= CATEGORIES_POLICY.maxCategories)
+  if ((await listCategories(db)).length >= CATEGORIES_POLICY.maxCategories)
     throw new CategoryError("too_many", `Tối đa ${CATEGORIES_POLICY.maxCategories} mục. Hãy xoá hoặc gộp bớt một mục.`);
-  if (sameName(db, name)) throw new CategoryError("duplicate", "Đã có mục trùng tên này.");
+  if (await sameName(db, name)) throw new CategoryError("duplicate", "Đã có mục trùng tên này.");
   const base = slugify(name);
   let slug = base;
-  for (let n = 2; getCategoryBySlug(db, slug); n++) slug = `${base}-${n}`;
-  const position = (db.prepare("SELECT COALESCE(MAX(position), -1) + 1 AS n FROM categories").get() as { n: number }).n;
-  const info = db.prepare("INSERT INTO categories (slug, name, position) VALUES (?, ?, ?)").run(slug, name, position);
-  const id = Number(info.lastInsertRowid);
-  audit(db, actor, "category_created", String(id), { name }, now);
-  return getCategory(db, id)!;
+  for (let n = 2; await getCategoryBySlug(db, slug); n++) slug = `${base}-${n}`;
+  const posRow = await db.queryOne<{ n: number | string }>("SELECT COALESCE(MAX(position), -1) + 1 AS n FROM categories");
+  const position = Number(posRow?.n ?? 0);
+  const inserted = await db.queryOne<{ id: number | string }>(
+    "INSERT INTO categories (slug, name, position) VALUES ($1, $2, $3) RETURNING id",
+    [slug, name, position],
+  );
+  const id = Number(inserted!.id);
+  await audit(db, actor, "category_created", String(id), { name }, now);
+  return (await getCategory(db, id))!;
 }
 
-export function renameCategory(db: Db, id: number, rawName: string, actor: Actor, now: number = Date.now()): Category {
-  const before = getCategory(db, id);
+export async function renameCategory(
+  db: Db,
+  id: number,
+  rawName: string,
+  actor: Actor,
+  now: number = Date.now(),
+): Promise<Category> {
+  const before = await getCategory(db, id);
   if (!before) throw new CategoryError("not_found", "Mục không tồn tại.");
   const name = cleanName(rawName);
-  if (sameName(db, name, id)) throw new CategoryError("duplicate", "Đã có mục trùng tên này.");
-  db.prepare("UPDATE categories SET name = ? WHERE id = ?").run(name, id);
-  audit(db, actor, "category_renamed", String(id), { from: before.name, to: name }, now);
-  return getCategory(db, id)!;
+  if (await sameName(db, name, id)) throw new CategoryError("duplicate", "Đã có mục trùng tên này.");
+  await db.query("UPDATE categories SET name = $1 WHERE id = $2", [name, id]);
+  await audit(db, actor, "category_renamed", String(id), { from: before.name, to: name }, now);
+  return (await getCategory(db, id))!;
 }
 
 /** Đổi chỗ với mục liền trước (-1) hoặc liền sau (+1). Ở đầu/cuối danh sách thì không làm gì. */
-export function moveCategory(db: Db, id: number, direction: -1 | 1, actor: Actor, now: number = Date.now()): void {
-  const all = listCategories(db);
+export async function moveCategory(
+  db: Db,
+  id: number,
+  direction: -1 | 1,
+  actor: Actor,
+  now: number = Date.now(),
+): Promise<void> {
+  const all = await listCategories(db);
   const index = all.findIndex((category) => category.id === id);
   if (index === -1) throw new CategoryError("not_found", "Mục không tồn tại.");
   if (!all[index + direction]) return;
   const order = all.map((category) => category.id);
   [order[index], order[index + direction]] = [order[index + direction], order[index]];
-  order.forEach((categoryId, position) => db.prepare("UPDATE categories SET position = ? WHERE id = ?").run(position, categoryId));
-  audit(db, actor, "category_moved", String(id), { name: all[index].name, direction: direction < 0 ? "lên" : "xuống" }, now);
+  for (let position = 0; position < order.length; position++) {
+    await db.query("UPDATE categories SET position = $1 WHERE id = $2", [position, order[position]]);
+  }
+  await audit(
+    db,
+    actor,
+    "category_moved",
+    String(id),
+    { name: all[index].name, direction: direction < 0 ? "lên" : "xuống" },
+    now,
+  );
 }
 
 /** Chỉ xoá được mục không còn bài nào (kể cả nháp): không để bài mất mục. Mục cuối cùng cũng không xoá được. */
-export function deleteCategory(db: Db, id: number, actor: Actor, now: number = Date.now()): void {
-  const category = listCategoriesWithCounts(db).find((c) => c.id === id);
+export async function deleteCategory(db: Db, id: number, actor: Actor, now: number = Date.now()): Promise<void> {
+  const category = (await listCategoriesWithCounts(db)).find((c) => c.id === id);
   if (!category) throw new CategoryError("not_found", "Mục không tồn tại.");
   if (category.total > 0)
-    throw new CategoryError("in_use", `Mục "${category.name}" còn ${category.total} bài. Hãy chuyển các bài sang mục khác trước khi xoá.`);
-  if (listCategories(db).length <= 1) throw new CategoryError("last", "Phải còn ít nhất một mục.");
-  db.prepare("DELETE FROM categories WHERE id = ?").run(id);
-  audit(db, actor, "category_deleted", String(id), { name: category.name }, now);
+    throw new CategoryError(
+      "in_use",
+      `Mục "${category.name}" còn ${category.total} bài. Hãy chuyển các bài sang mục khác trước khi xoá.`,
+    );
+  if ((await listCategories(db)).length <= 1) throw new CategoryError("last", "Phải còn ít nhất một mục.");
+  await db.query("DELETE FROM categories WHERE id = $1", [id]);
+  await audit(db, actor, "category_deleted", String(id), { name: category.name }, now);
 }

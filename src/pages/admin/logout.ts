@@ -7,11 +7,11 @@ import { SESSION_COOKIE } from "../../server/session";
 
 export const prerender = false;
 
-export const POST: APIRoute = ({ cookies, locals, redirect }) => {
+export const POST: APIRoute = async ({ cookies, locals, redirect }) => {
   const token = cookies.get(SESSION_COOKIE)?.value;
   if (token) {
     const user = locals.user;
-    logout(getDb(), token, user ? { id: user.id, username: user.username } : null);
+    await logout(getDb(), token, user ? { id: user.id, username: user.username } : null);
   }
   cookies.delete(SESSION_COOKIE, { path: "/admin" });
   return redirect("/admin/login");

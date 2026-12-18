@@ -62,5 +62,6 @@ graphify-out/
 .hallmark/
 .vercel
 
-# dữ liệu SQLite của trang quản trị (tài khoản, nhật ký, bài đăng)
+# dữ liệu tạm cục bộ
 /data/
+supabase/.temp/

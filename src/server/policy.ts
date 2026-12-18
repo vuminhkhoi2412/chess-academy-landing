@@ -21,13 +21,6 @@ export const SITE_POLICY = {
   bannerMaxLength: 160,
 } as const;
 
-/** Bộ nhớ đệm ảnh `/_image` trong RAM (xem src/server/image-cache.ts). Chỉnh theo RAM của máy chủ. */
-export const IMAGE_CACHE_POLICY = {
-  maxEntries: 400,
-  maxTotalBytes: 64 * 1024 * 1024,
-  maxEntryBytes: 3 * 1024 * 1024,
-};
-
 /** Bài đăng (src/server/posts.ts, uploads.ts). */
 export const POSTS_POLICY = {
   titleMax: 120,
@@ -39,10 +32,11 @@ export const POSTS_POLICY = {
   captionMax: 120,
   /** Số ảnh tối đa mỗi bài; ảnh đầu tiên là ảnh bìa. */
   maxImages: 8,
-  maxUploadBytes: 8 * 1024 * 1024,
+  /** Trần 4 MB để an toàn dưới giới hạn 4.5 MB body của Vercel Serverless; trình duyệt tự nén nhẹ nếu ảnh > 3.5 MB. */
+  maxUploadBytes: 4 * 1024 * 1024,
   /** Ảnh tải lên được thu nhỏ về chiều rộng này và đổi sang webp. */
   imageMaxWidth: 1600,
-  imageQuality: 80,
+  imageQuality: 82,
   /** Số bài mỗi trang ở /news. */
   perPage: 12,
 };
@@ -63,17 +57,6 @@ export const SLIDES_POLICY = {
   /** Ảnh nhỏ hơn mức này bị từ chối để banner không bị mờ khi phóng ra. */
   minWidth: 1600,
   minHeight: 900,
-};
-
-/**
- * Giới hạn xử lý ảnh `/_image` để một người không thể bắt server chạy sharp liên tục với kích thước tuỳ ý.
- * Chỉ đếm lượt phải xử lý thật (không có trong bộ nhớ đệm); ảnh đã nhớ trả về ngay, không bị tính.
- */
-export const IMAGE_LIMIT_POLICY = {
-  /** Số lượt xử lý ảnh mới tối đa mỗi phút cho mỗi địa chỉ IP. */
-  missesPerMinute: 60,
-  /** Chiều rộng ảnh tối đa được yêu cầu; trang chỉ dùng tới 2560. */
-  maxWidth: 2560,
 };
 
 /** Học phí và phụ phí (src/server/tuition.ts). */

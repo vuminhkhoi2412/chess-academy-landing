@@ -6,6 +6,7 @@ import { Image } from "astro:assets";
 import { ArrowRight, CalendarDays, Trophy } from "lucide-react";
 import { CURRICULUM_PROGRAMS } from "../../data/courses";
 import type { Post, PostImage } from "../../server/posts";
+import { uploadUrl } from "../../server/uploads";
 import DateLine from "../news/DateLine.astro";
 import classPractice from "../../assets/images/gallery-class-practice.jpg";
 import coachStudent from "../../assets/images/gallery-coach-student.jpg";
@@ -84,7 +85,7 @@ const card = "overflow-hidden rounded-xl border border-slate-200 bg-white shadow
         <a href={`/news/${event.post.slug}`} class:list={["group mt-4 flex flex-col lg:flex-1", card]}>
           {/* Từ lg ảnh co giãn theo chiều cao của khối khoá học bên cạnh, để hai khối cao bằng nhau. */}
           <div class="relative aspect-video bg-brand-50 lg:aspect-auto lg:min-h-40 lg:flex-1">
-            {event.cover && <img src={`/uploads/${event.cover.file}`} alt="" width="640" height="360" loading="lazy" class="absolute inset-0 h-full w-full bg-slate-100 object-cover" />}
+            {event.cover && <img src={uploadUrl(event.cover.file)} alt="" width="640" height="360" loading="lazy" class="absolute inset-0 h-full w-full bg-slate-100 object-cover" />}
           </div>
           <div class="flex items-end justify-between gap-3 p-4">
             <div>

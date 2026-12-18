@@ -38,19 +38,19 @@ if (Astro.request.method === "POST") {
   const go = (ok: string) => Astro.redirect(`/admin/categories?ok=${ok}`);
   try {
     if (intent === "add") {
-      createCategory(db, name, actor);
+      await createCategory(db, name, actor);
       return go("added");
     }
     if (intent === "save") {
-      renameCategory(db, id, name, actor);
+      await renameCategory(db, id, name, actor);
       return go("saved");
     }
     if (intent === "up" || intent === "down") {
-      moveCategory(db, id, intent === "up" ? -1 : 1, actor);
+      await moveCategory(db, id, intent === "up" ? -1 : 1, actor);
       return go("moved");
     }
     if (intent === "delete") {
-      deleteCategory(db, id, actor);
+      await deleteCategory(db, id, actor);
       return go("deleted");
     }
   } catch (caught) {
@@ -61,7 +61,7 @@ if (Astro.request.method === "POST") {
 }
 
 const done = DONE[Astro.url.searchParams.get("ok") ?? ""] ?? "";
-const categories = listCategoriesWithCounts(db);
+const categories = await listCategoriesWithCounts(db);
 const field = "border-2 border-slate-300 bg-white p-3 text-base focus:border-brand-600 focus:outline-none w-full";
 const btn = "min-h-11 px-4 font-bold border-2";
 ---

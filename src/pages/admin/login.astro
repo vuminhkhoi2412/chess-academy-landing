@@ -26,7 +26,7 @@ if (Astro.request.method === "POST") {
     socketAddress = undefined;
   }
 
-  const result = login(getDb(), { username, password, ip: clientIp(Astro.request.headers, socketAddress) });
+  const result = await login(getDb(), { username, password, ip: clientIp(Astro.request.headers, socketAddress) });
   if (result.ok) {
     Astro.cookies.set(SESSION_COOKIE, result.token, {
       httpOnly: true,

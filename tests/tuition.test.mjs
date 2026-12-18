@@ -12,7 +12,7 @@ import {
   TUITION_PROGRAMS,
   buildFaqs,
 } from "../src/data/courses.ts";
-import { openDb } from "../src/server/db.ts";
+import { openMemoryDb } from "../src/server/db.ts";
 import { listAudit } from "../src/server/auth.ts";
 import { TuitionError, loadTuition, reviewPrices, savePrices } from "../src/server/tuition.ts";
 
@@ -127,66 +127,66 @@ const actor = { id: 1, username: "quantri" };
 const T0 = 1_800_000_000_000;
 const sc1 = (tuition) => tuition.levels.find((level) => level.code === "SC1");
 
-test("DB trống: giá hiện hành đúng bằng giá khởi tạo (phụ phí cũng vậy)", () => {
-  const tuition = loadTuition(openDb(":memory:"));
+test("DB trống: giá hiện hành đúng bằng giá khởi tạo (phụ phí cũng vậy)", async () => {
+  const tuition = await loadTuition(await openMemoryDb());
   assert.deepEqual(tuition.levels, TUITION_LEVELS);
   assert.deepEqual(tuition.extras, EXTRA_FEES);
 });
 
-test("sửa giá: chỉ giá đã đổi bị đè, nhận cả định dạng 3.240.000đ, và ghi nhật ký giá cũ → mới", () => {
-  const db = openDb(":memory:");
-  const changes = savePrices(db, { "SC1.group24": "3.500.000đ", "extra.uniform": "160000", "SC1.group12": "2100000" }, actor, T0);
+test("sửa giá: chỉ giá đã đổi bị đè, nhận cả định dạng 3.240.000đ, và ghi nhật ký giá cũ → mới", async () => {
+  const db = await openMemoryDb();
+  const changes = await savePrices(db, { "SC1.group24": "3.500.000đ", "extra.uniform": "160000", "SC1.group12": "2100000" }, actor, T0);
   assert.deepEqual(changes.map((c) => [c.key, c.from, c.to]), [
     ["SC1.group24", 3240000, 3500000],
     ["extra.uniform", 150000, 160000],
   ]);
-  const tuition = loadTuition(db);
+  const tuition = await loadTuition(db);
   assert.equal(sc1(tuition).group24, 3500000);
   assert.equal(sc1(tuition).group12, 2100000);
   assert.equal(tuition.levels.find((l) => l.code === "HC1").group24, 2700000);
   assert.equal(tuition.extras.find((f) => f.id === "uniform").amount, 160000);
 
-  const log = listAudit(db).filter((row) => row.action === "price_changed");
+  const log = (await listAudit(db)).filter((row) => row.action === "price_changed");
   assert.equal(log.length, 2);
   assert.deepEqual(log.find((row) => row.detail.key === "SC1.group24").detail, { key: "SC1.group24", from: 3240000, to: 3500000 });
   assert.equal(log[0].username, "quantri");
 
   // Sửa lần nữa: giá cũ trong nhật ký là giá hiện hành, không phải giá khởi tạo.
-  savePrices(db, { "SC1.group24": "3600000" }, actor, T0 + 1);
-  assert.equal(listAudit(db).find((row) => row.detail?.key === "SC1.group24").detail.from, 3500000);
+  await savePrices(db, { "SC1.group24": "3600000" }, actor, T0 + 1);
+  assert.equal((await listAudit(db)).find((row) => row.detail?.key === "SC1.group24").detail.from, 3500000);
 });
 
-test("giá sai bị từ chối và không lưu gì (kể cả giá đúng đi kèm)", () => {
-  const db = openDb(":memory:");
+test("giá sai bị từ chối và không lưu gì (kể cả giá đúng đi kèm)", async () => {
+  const db = await openMemoryDb();
   for (const bad of ["", "abc", "0", "-5", "12,5", "50000001", "1e6"]) {
-    assert.throws(() => savePrices(db, { "HC1.group12": "1900000", "SC1.group24": bad }, actor, T0), TuitionError, bad);
+    await assert.rejects(() => savePrices(db, { "HC1.group12": "1900000", "SC1.group24": bad }, actor, T0), TuitionError, bad);
   }
-  assert.deepEqual(loadTuition(db).levels, TUITION_LEVELS);
-  assert.equal(listAudit(db).filter((row) => row.action === "price_changed").length, 0);
+  assert.deepEqual((await loadTuition(db)).levels, TUITION_LEVELS);
+  assert.equal((await listAudit(db)).filter((row) => row.action === "price_changed").length, 0);
 });
 
-test("chặn nhầm lẫn: 24 buổi không rẻ hơn 12 buổi, 1 kèm 2 không đắt hơn 1 kèm 1", () => {
-  const db = openDb(":memory:");
-  assert.throws(() => reviewPrices(db, { "HC1.group24": "1700000" }), /24 buổi phải cao hơn/);
-  assert.throws(() => reviewPrices(db, { "HC1.oneOnTwo": "400000" }), /1 kèm 1 phải cao hơn/);
+test("chặn nhầm lẫn: 24 buổi không rẻ hơn 12 buổi, 1 kèm 2 không đắt hơn 1 kèm 1", async () => {
+  const db = await openMemoryDb();
+  await assert.rejects(() => reviewPrices(db, { "HC1.group24": "1700000" }), /24 buổi phải cao hơn/);
+  await assert.rejects(() => reviewPrices(db, { "HC1.oneOnTwo": "400000" }), /1 kèm 1 phải cao hơn/);
 });
 
-test("không có giá nào đổi thì báo, không ghi nhật ký", () => {
-  const db = openDb(":memory:");
-  assert.throws(() => savePrices(db, { "HC1.group12": "1.800.000" }, actor, T0), /Chưa có giá nào thay đổi/);
-  assert.equal(listAudit(db).length, 0);
+test("không có giá nào đổi thì báo, không ghi nhật ký", async () => {
+  const db = await openMemoryDb();
+  await assert.rejects(() => savePrices(db, { "HC1.group12": "1.800.000" }, actor, T0), /Chưa có giá nào thay đổi/);
+  assert.equal((await listAudit(db)).length, 0);
 });
 
-test("khoá lạ bị bỏ qua", () => {
-  const db = openDb(":memory:");
-  const changes = reviewPrices(db, { "XX9.group12": "5", "HC1.group12": "1900000" });
+test("khoá lạ bị bỏ qua", async () => {
+  const db = await openMemoryDb();
+  const changes = await reviewPrices(db, { "XX9.group12": "5", "HC1.group12": "1900000" });
   assert.deepEqual(changes.map((c) => c.key), ["HC1.group12"]);
 });
 
-test("câu hỏi về phụ phí dùng giá hiện hành", () => {
-  const db = openDb(":memory:");
-  savePrices(db, { "extra.clock": "450000" }, actor, T0);
-  const answer = buildFaqs(loadTuition(db).extras).find((item) => item.q.includes("bao gồm sách")).a;
+test("câu hỏi về phụ phí dùng giá hiện hành", async () => {
+  const db = await openMemoryDb();
+  await savePrices(db, { "extra.clock": "450000" }, actor, T0);
+  const answer = buildFaqs((await loadTuition(db)).extras).find((item) => item.q.includes("bao gồm sách")).a;
   assert.match(answer, /đồng hồ thi đấu 450\.000đ/);
   assert.match(answer, /áo đồng phục 150\.000đ/);
 });

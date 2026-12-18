@@ -9,57 +9,59 @@ import { listEnabledSlides, type Slide } from "./slides";
 import { loadTuition, type Tuition } from "./tuition";
 import { EXTRA_FEES, TUITION_LEVELS } from "../data/courses";
 
-export function getSiteConfig(): SiteConfig {
+export async function getSiteConfig(): Promise<SiteConfig> {
   return loadSiteConfig(getDb);
 }
 
 type NewsItems = { post: Post; cover: PostImage | null }[];
 
 /** Bài mới nhất kèm ảnh bìa; `category` là mã mục, bỏ trống thì lấy từ mọi mục. */
-function latest(db: Db, count: number, category?: string): NewsItems {
-  return listPublished(db, 1, count, category).map((post) => ({ post, cover: listImages(db, post.id)[0] ?? null }));
+async function latest(db: Db, count: number, category?: string): Promise<NewsItems> {
+  const posts = await listPublished(db, 1, count, category);
+  return Promise.all(posts.map(async (post) => ({ post, cover: (await listImages(db, post.id))[0] ?? null })));
 }
 
 /**
  * Khối tin trang chủ: một nhóm bài cho tab "Tất cả" và một nhóm cho mỗi mục đã có bài, theo thứ tự mục.
  * Lỗi DB thì coi như chưa có bài (trang chủ ẩn khối này).
  */
-export function getHomeNews(count: number): { slug: string | null; name: string; items: NewsItems }[] {
+export async function getHomeNews(count: number): Promise<{ slug: string | null; name: string; items: NewsItems }[]> {
   try {
     const db = getDb();
-    const all = latest(db, count);
+    const all = await latest(db, count);
     if (all.length === 0) return [];
-    return [
-      { slug: null, name: "Tất cả", items: all },
-      ...listPublishedCategories(db).map((c) => ({ slug: c.slug, name: c.name, items: latest(db, count, c.slug) })),
-    ];
+    const categories = await listPublishedCategories(db);
+    const byCategory = await Promise.all(
+      categories.map(async (c) => ({ slug: c.slug, name: c.name, items: await latest(db, count, c.slug) })),
+    );
+    return [{ slug: null, name: "Tất cả", items: all }, ...byCategory];
   } catch {
     return [];
   }
 }
 
 /** Các mục đã có bài đăng, theo thứ tự hiển thị: quyết định menu, thanh lọc và khối tin hiện gì. Lỗi DB thì coi như chưa có. */
-export function getNewsCategories(): { slug: string; name: string }[] {
+export async function getNewsCategories(): Promise<{ slug: string; name: string }[]> {
   try {
-    return listPublishedCategories(getDb()).map(({ slug, name }) => ({ slug, name }));
+    return (await listPublishedCategories(getDb())).map(({ slug, name }) => ({ slug, name }));
   } catch {
     return [];
   }
 }
 
 /** Slide banner đang bật; rỗng (hoặc lỗi DB) thì trang chủ dùng slide tạm trong HomeBanner. */
-export function getHomeSlides(): Slide[] {
+export async function getHomeSlides(): Promise<Slide[]> {
   try {
-    return listEnabledSlides(getDb());
+    return await listEnabledSlides(getDb());
   } catch {
     return [];
   }
 }
 
 /** Học phí và phụ phí hiện hành; lỗi DB thì dùng giá khởi tạo trong code, trang chủ vẫn hiện giá. */
-export function getTuition(): Tuition {
+export async function getTuition(): Promise<Tuition> {
   try {
-    return loadTuition(getDb());
+    return await loadTuition(getDb());
   } catch {
     return { levels: TUITION_LEVELS, extras: EXTRA_FEES };
   }

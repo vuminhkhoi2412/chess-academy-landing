@@ -45,22 +45,22 @@ if (Astro.request.method === "POST") {
         displayName: String(form.get("display_name") ?? ""),
         role: form.get("role") === "admin" ? "admin" : "editor",
       };
-      createUser(db, { ...kept, password: String(form.get("password") ?? "") }, actor);
+      await createUser(db, { ...kept, password: String(form.get("password") ?? "") }, actor);
       return Astro.redirect("/admin/accounts?ok=created");
     }
     if (intent === "reset") {
-      resetPassword(db, userId, String(form.get("password") ?? ""), actor);
+      await resetPassword(db, userId, String(form.get("password") ?? ""), actor);
       return Astro.redirect("/admin/accounts?ok=reset");
     }
     if (intent === "lock" || intent === "unlock") {
       if (intent === "lock" && userId === me.id) throw new AuthError("self", "Bạn không thể tự khoá tài khoản của mình.");
-      setActive(db, userId, intent === "unlock", actor);
+      await setActive(db, userId, intent === "unlock", actor);
       return Astro.redirect(`/admin/accounts?ok=${intent === "lock" ? "locked" : "unlocked"}`);
     }
     if (intent === "role") {
       const role: Role = form.get("role") === "admin" ? "admin" : "editor";
       if (userId === me.id) throw new AuthError("self", "Bạn không thể tự đổi quyền của mình.");
-      setRole(db, userId, role, actor);
+      await setRole(db, userId, role, actor);
       return Astro.redirect("/admin/accounts?ok=role");
     }
   } catch (caught) {
@@ -71,7 +71,7 @@ if (Astro.request.method === "POST") {
 }
 
 const done = DONE[Astro.url.searchParams.get("ok") ?? ""] ?? "";
-const users = listUsers(db);
+const users = await listUsers(db);
 
 const ROLES: Array<{ value: Role; title: string; text: string }> = [
   { value: "editor", title: "Biên tập", text: "Chỉ đăng và sửa bài viết." },

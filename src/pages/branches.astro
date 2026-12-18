@@ -11,8 +11,7 @@ import BranchesSection from "../components/home/BranchesSection.astro";
 import { BRAND_INFO } from "../data/courses";
 import { getSiteConfig, getNewsCategories } from "../server/site-config";
 
-const { flags } = getSiteConfig();
-const newsCategories = getNewsCategories();
+const [{ flags }, newsCategories] = await Promise.all([getSiteConfig(), getNewsCategories()]);
 ---
 
 <Layout

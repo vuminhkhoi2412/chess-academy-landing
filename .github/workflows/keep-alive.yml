@@ -1,0 +1,14 @@
+name: Keep Supabase Alive
+
+on:
+  schedule:
+    # Chạy 3 ngày/lần lúc 02:00 UTC (09:00 giờ VN) để Supabase Free không tự pause sau 7 ngày không hoạt động.
+    - cron: "0 2 */3 * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping /healthz
+        run: curl --fail --silent --show-error https://globalchess.edu.vn/healthz

@@ -6,16 +6,13 @@ export const SESSION_COOKIE = "gc_session";
 
 /**
  * Địa chỉ IP của người gọi, dùng để đếm lần đăng nhập sai.
- * Sau Caddy/Nginx, địa chỉ socket luôn là của proxy, nên khi đặt TRUST_PROXY=1 ta lấy địa chỉ
- * proxy ghi thêm vào CUỐI X-Forwarded-For (giá trị đầu có thể do người gọi tự điền).
- * Chỉ bật TRUST_PROXY khi server chỉ nhận request qua proxy đó.
+ * Trên Vercel, header `x-vercel-forwarded-for` (hoặc `x-forwarded-for`) do Vercel Edge gắn đáng tin cậy.
  */
 export function clientIp(headers: Headers, socketAddress: string | undefined): string {
-  if (process.env.TRUST_PROXY === "1") {
-    const parts = headers.get("x-forwarded-for")?.split(",") ?? [];
-    const last = parts[parts.length - 1]?.trim();
-    if (last) return last;
-  }
+  const vercelIp = headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim();
+  if (vercelIp) return vercelIp;
+  const forwarded = headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  if (forwarded) return forwarded;
   return socketAddress ?? "unknown";
 }
 

@@ -24,7 +24,7 @@ import {
 } from "../../../server/posts";
 import { sanitizeBody } from "../../../server/rich-text";
 import { formatTime } from "../../../server/session";
-import { UploadError, deleteImages, saveImage } from "../../../server/uploads";
+import { UploadError, deleteImages, saveImage, uploadUrl } from "../../../server/uploads";
 
 const me = Astro.locals.user!;
 const db = getDb();
@@ -32,7 +32,7 @@ const actor = { id: me.id, username: me.username };
 
 const isNew = Astro.params.id === "new";
 const id = isNew ? 0 : Number(Astro.params.id);
-let post = isNew ? null : Number.isInteger(id) ? getPostById(db, id) : null;
+let post = isNew ? null : Number.isInteger(id) ? await getPostById(db, id) : null;
 if (!isNew && !post) return Astro.redirect("/admin/posts");
 
 const DONE: Record<string, string> = {
@@ -46,7 +46,7 @@ const DONE: Record<string, string> = {
 
 let error = "";
 let confirmingDelete = false;
-const categories = listCategories(db);
+const categories = await listCategories(db);
 let draft = { title: post?.title ?? "", summary: post?.summary ?? "", category: post?.category ?? categories[0]?.slug ?? "", body: post ? bodyHtml(post) : "" };
 let consentChecked = false;
 
@@ -68,24 +68,24 @@ if (Astro.request.method === "POST") {
       if (intent === "delete") {
         confirmingDelete = true;
       } else {
-        await deleteImages(deletePost(db, post.id, actor));
+        await deleteImages(await deletePost(db, post.id, actor));
         return Astro.redirect("/admin/posts?ok=deleted");
       }
     } else {
       // Mọi nút khác đều lưu chữ trước.
-      post = post ? updatePost(db, post.id, draft, actor) : createPost(db, draft, actor);
+      post = post ? await updatePost(db, post.id, draft, actor) : await createPost(db, draft, actor);
 
       // Ảnh đã chọn trong ô tệp được lưu cùng lúc với mọi nút lưu/đăng, không chỉ nút "Thêm ảnh đã chọn":
       // trước đây chọn ảnh rồi bấm "Đăng bài" thì ảnh bị bỏ qua mà không báo gì.
       const files = form.getAll("photos").filter((f): f is File => f instanceof File && f.size > 0);
       if (intent === "upload" && files.length === 0) throw new PostError("no_file", "Hãy chọn ít nhất một ảnh.");
       if (files.length > 0 && (intent === "upload" || intent === "save" || intent === "publish")) {
-        const room = POSTS_POLICY.maxImages - listImages(db, post.id).length;
+        const room = POSTS_POLICY.maxImages - (await listImages(db, post.id)).length;
         if (files.length > room) throw new PostError("too_many_images", `Chỉ thêm được ${room} ảnh nữa (tối đa ${POSTS_POLICY.maxImages} ảnh mỗi bài).`);
         const saved: string[] = [];
         try {
           for (const file of files) saved.push(await saveImage(new Uint8Array(await file.arrayBuffer())));
-          saved.forEach((name) => addImage(db, post!.id, name, "", actor));
+          for (const name of saved) await addImage(db, post!.id, name, "", actor);
         } catch (caught) {
           await deleteImages(saved);
           throw caught;
@@ -94,20 +94,20 @@ if (Astro.request.method === "POST") {
       }
       if (intent === "publish") {
         // Vừa thêm ảnh mà chưa tích xác nhận của phụ huynh thì báo lỗi; chữ và ảnh đã lưu, ô tích hiện ra ở lần sau.
-        setPublished(db, post.id, true, actor, Date.now(), consentChecked);
+        await setPublished(db, post.id, true, actor, Date.now(), consentChecked);
         return go("published");
       }
       if (intent === "unpublish") {
-        setPublished(db, post.id, false, actor);
+        await setPublished(db, post.id, false, actor);
         return go("unpublished");
       }
       if (intent.startsWith("remove:")) {
-        const file = removeImage(db, post.id, Number(intent.slice(7)), actor);
+        const file = await removeImage(db, post.id, Number(intent.slice(7)), actor);
         if (file) await deleteImages([file]);
         return go("removed");
       }
       if (intent.startsWith("cover:")) {
-        setCover(db, post.id, Number(intent.slice(6)), actor);
+        await setCover(db, post.id, Number(intent.slice(6)), actor);
         return go("cover");
       }
       return go("saved");
@@ -121,7 +121,7 @@ if (Astro.request.method === "POST") {
 }
 
 const done = DONE[Astro.url.searchParams.get("ok") ?? ""] ?? "";
-const images = post ? listImages(db, post.id) : [];
+const images = post ? await listImages(db, post.id) : [];
 const published = post?.status === "published";
 const field = "border-2 border-slate-300 bg-white p-3 text-base focus:border-brand-600 focus:outline-none w-full";
 const btn = "min-h-12 px-5 font-bold border-2";
@@ -194,7 +194,7 @@ const btn = "min-h-12 px-5 font-bold border-2";
           <ul class="mt-4 grid gap-4 sm:grid-cols-2">
             {images.map((image, index) => (
               <li class="border-2 border-slate-200">
-                <img src={`/uploads/${image.file}`} alt="" class="aspect-[4/3] w-full object-cover" loading="lazy" />
+                <img src={uploadUrl(image.file)} alt="" class="aspect-[4/3] w-full object-cover" loading="lazy" />
                 <div class="p-2 grid gap-2">
                   {index === 0
                     ? <p class="font-bold text-green-800">Ảnh bìa</p>
@@ -241,6 +241,9 @@ const btn = "min-h-12 px-5 font-bold border-2";
 </AdminLayout>
 
 <script>
+  import { attachSmartImageCompression } from "../../../lib/client-image";
+  attachSmartImageCompression(document.querySelector<HTMLInputElement>('input[name="photos"]'));
+
   // Chống mất bài: tự lưu bản đang soạn vào trình duyệt (localStorage, theo từng bài), cảnh báo khi rời trang
   // lúc còn thay đổi chưa lưu, và đề nghị khôi phục khi mở lại. Máy chủ vẫn là nơi lưu chính: bấm
   // "Lưu nháp"/"Đăng bài" mới thật sự lưu. Bản tự lưu chỉ nằm trong trình duyệt này.

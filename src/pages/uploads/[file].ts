@@ -1,18 +1,19 @@
 // src/pages/uploads/[file].ts
-// Phục vụ ảnh của bài đăng từ thư mục dữ liệu. Tên file là mã ngẫu nhiên đã được thu nhỏ nên cho phép
-// trình duyệt lưu lâu; tên không khớp mẫu bị từ chối, không có cách đọc file nào khác trong thư mục.
+// Chuyển hướng đường dẫn /uploads/<file> cũ sang URL công khai trên Supabase Storage.
 export const prerender = false;
 import type { APIRoute } from "astro";
-import { readImage } from "../../server/uploads";
+import { isUploadName, uploadUrl } from "../../server/uploads";
 
 export const GET: APIRoute = async ({ params }) => {
-  const data = await readImage(params.file ?? "");
-  if (!data) return new Response("Không tìm thấy", { status: 404 });
-  return new Response(new Uint8Array(data), {
+  const file = params.file ?? "";
+  if (!isUploadName(file)) return new Response("Không tìm thấy", { status: 404 });
+  const target = uploadUrl(file);
+  if (target === `/uploads/${file}`) return new Response("Không tìm thấy", { status: 404 });
+  return new Response(null, {
+    status: 301,
     headers: {
-      "Content-Type": "image/webp",
+      Location: target,
       "Cache-Control": "public, max-age=31536000, immutable",
-      "X-Content-Type-Options": "nosniff",
     },
   });
 };

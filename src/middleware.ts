@@ -1,46 +1,33 @@
 // src/middleware.ts
 //
 // Chặn toàn bộ /admin trừ trang đăng nhập: không có phiên hợp lệ thì chuyển về đăng nhập.
-// Các trang công khai đi qua mà không chạm DB.
+// Trang công khai SSR gắn Cache-Control để Vercel CDN lưu tạm ngắn hạn, tránh gọi DB liên tục.
 import { defineMiddleware } from "astro:middleware";
 import { getSessionUser } from "./server/auth";
 import { getDb } from "./server/db";
-import { ImageCache } from "./server/image-cache";
-import { IMAGE_LIMIT_POLICY } from "./server/policy";
-import { RateLimiter } from "./server/rate-limit";
-import { SESSION_COOKIE, clientIp } from "./server/session";
+import { SESSION_COOKIE } from "./server/session";
 
 const LOGIN_PATH = "/admin/login";
-const imageCache = new ImageCache();
-const imageLimiter = new RateLimiter(IMAGE_LIMIT_POLICY.missesPerMinute);
 
 export const onRequest = defineMiddleware(async (context, next) => {
   const { pathname } = context.url;
   const inAdmin = pathname === "/admin" || pathname.startsWith("/admin/");
 
-  // Ảnh đã xử lý: nhớ trong RAM theo URL đầy đủ (có cả kích thước, định dạng) để lượt sau khỏi chạy sharp.
-  if (pathname === "/_image" && context.request.method === "GET") {
-    const key = context.url.search;
-    const hit = imageCache.get(key);
-    if (hit) return new Response(hit.body as BodyInit, { status: hit.status, headers: hit.headers });
-    const width = Number(context.url.searchParams.get("w") ?? 0);
-    if (width > IMAGE_LIMIT_POLICY.maxWidth) return new Response("Kích thước ảnh quá lớn", { status: 400 });
-    const ip = clientIp(context.request.headers, context.clientAddress);
-    if (!imageLimiter.take(ip)) {
-      return new Response("Quá nhiều yêu cầu, thử lại sau.", { status: 429, headers: { "Retry-After": "60" } });
-    }
+  if (!inAdmin) {
     const response = await next();
-    if (response.status === 200) {
-      const body = new Uint8Array(await response.clone().arrayBuffer());
-      imageCache.set(key, { status: 200, headers: [...response.headers], body });
+    if (
+      context.request.method === "GET" &&
+      response.status === 200 &&
+      pathname !== "/healthz" &&
+      !response.headers.has("Cache-Control")
+    ) {
+      response.headers.set("Cache-Control", "public, s-maxage=60, stale-while-revalidate=300");
     }
     return response;
   }
 
-  if (!inAdmin) return next();
-
   const token = context.cookies.get(SESSION_COOKIE)?.value ?? "";
-  context.locals.user = getSessionUser(getDb(), token);
+  context.locals.user = await getSessionUser(getDb(), token);
 
   if (!context.locals.user && pathname !== LOGIN_PATH) return context.redirect(LOGIN_PATH);
 

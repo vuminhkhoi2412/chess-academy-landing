@@ -4,16 +4,18 @@ import { defineConfig, envField } from 'astro/config';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@astrojs/react';
 import sitemap from '@astrojs/sitemap';
-import node from '@astrojs/node';
+import vercel from '@astrojs/vercel';
 
 // https://astro.build/config
 export default defineConfig({
   // `site` này dùng cho canonical, og:url và sitemap.xml — sửa một chỗ này là đủ.
   site: 'https://globalchess.edu.vn',
 
-  // Trang công khai vẫn build tĩnh. Chỉ các trang đặt `export const prerender = false`
-  // (trang quản trị) chạy trên server Node, dữ liệu nằm trong SQLite ở thư mục DATA_DIR.
-  adapter: node({ mode: 'standalone' }),
+  // Trang tĩnh được build sẵn; các trang đặt `export const prerender = false` chạy trên Vercel Serverless Functions,
+  // dữ liệu lưu ở Supabase Postgres và ảnh lưu ở Supabase Storage.
+  adapter: vercel({
+    imageService: true,
+  }),
 
   // Địa chỉ cũ (tiếng Việt) của hai trang pháp lý: giữ link đã chia sẻ và chỉ mục tìm kiếm không chết.
   redirects: {
@@ -21,13 +23,12 @@ export default defineConfig({
     '/dieu-khoan-su-dung': { status: 301, destination: '/terms' },
   },
 
-  // Sau Caddy, Astro cần biết những tên miền nào được tin ở X-Forwarded-Host, nếu không kiểm tra
-  // nguồn gốc (Origin) coi mọi form POST là giả mạo và trả 403. Đổi tên miền ở đây rồi build lại.
-  // `localhost` (http) chỉ để chạy thử bằng docker compose trên máy; `**.` gồm cả subdomain thử nghiệm.
+  // Cho phép kiểm tra Origin khi nhận form POST trên domain chính, preview Vercel và localhost.
   security: {
     allowedDomains: [
       { protocol: 'https', hostname: 'globalchess.edu.vn' },
       { protocol: 'https', hostname: '**.globalchess.edu.vn' },
+      { protocol: 'https', hostname: '**.vercel.app' },
       { protocol: 'http', hostname: 'localhost' },
     ],
   },
@@ -45,7 +46,28 @@ export default defineConfig({
   },
 
   vite: {
-    plugins: [tailwindcss()]
+    plugins: [tailwindcss()],
+    ssr: {
+      // sanitize-html (CJS) gọi require('htmlparser2') (ESM): bundle cả cây phụ thuộc vào SSR để chạy ổn trên mọi Node runtime của Vercel.
+      noExternal: [
+        'sanitize-html',
+        'htmlparser2',
+        'domhandler',
+        'domutils',
+        'domelementtype',
+        'dom-serializer',
+        'entities',
+        'escape-string-regexp',
+        'is-plain-object',
+        'launder',
+        'dayjs',
+        'parse-srcset',
+        'postcss',
+        'nanoid',
+        'picocolors',
+        'source-map-js',
+      ],
+    },
   },
 
   integrations: [react(), sitemap()]

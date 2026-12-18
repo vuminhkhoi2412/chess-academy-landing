@@ -10,7 +10,10 @@ import { formatTime } from "../../../server/session";
 
 const me = Astro.locals.user!;
 const db = getDb();
-const posts = listPosts(db);
+const rawPosts = await listPosts(db);
+const posts = await Promise.all(
+  rawPosts.map(async (post) => ({ post, hasImages: (await listImages(db, post.id)).length > 0 })),
+);
 const DONE: Record<string, string> = { deleted: "Đã xoá bài viết." };
 const done = DONE[Astro.url.searchParams.get("ok") ?? ""] ?? "";
 ---
@@ -38,7 +41,7 @@ const done = DONE[Astro.url.searchParams.get("ok") ?? ""] ?? "";
         {posts.length === 0 && (
           <tr><td colspan="5" class="px-4 py-6 text-slate-600">Chưa có bài nào. Bấm "Viết bài mới" để bắt đầu.</td></tr>
         )}
-        {posts.map((post) => (
+        {posts.map(({ post, hasImages }) => (
           <tr class="border-t border-slate-200">
             <td class="px-4 py-3 font-semibold">{post.title}</td>
             <td class="px-4 py-3 whitespace-nowrap">{post.categoryName}</td>
@@ -46,7 +49,7 @@ const done = DONE[Astro.url.searchParams.get("ok") ?? ""] ?? "";
               {post.status === "published"
                 ? <span class="font-bold text-green-800">Đã đăng</span>
                 : <span class="font-bold text-slate-600">Nháp</span>}
-              {listImages(db, post.id).length > 0 && <span class="ml-2 text-sm text-slate-500">có ảnh</span>}
+              {hasImages && <span class="ml-2 text-sm text-slate-500">có ảnh</span>}
             </td>
             <td class="px-4 py-3 whitespace-nowrap tabular-nums text-slate-600">{formatTime(post.updatedAt)} · {post.updatedBy ?? "?"}</td>
             <td class="px-4 py-3"><a href={`/admin/posts/${post.id}`} class="inline-flex min-h-11 items-center px-4 border-2 border-brand-800 font-bold text-brand-800 hover:bg-brand-50">Mở</a></td>

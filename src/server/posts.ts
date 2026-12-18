@@ -1,8 +1,6 @@
 // src/server/posts.ts
 //
 // Bài đăng: nháp/đã đăng, ảnh đính kèm, và tách nội dung thành đoạn/tiêu đề mục để trang vẽ ra.
-// Nội dung là văn bản thuần (dòng trống = đoạn mới, dòng bắt đầu bằng "## " = tiêu đề mục),
-// không có HTML: nhân viên không thể làm hỏng trang, và không có chỗ cho mã độc.
 
 import { audit, type Actor } from "./auth.ts";
 import type { Db } from "./db.ts";
@@ -61,7 +59,7 @@ const SELECT_POST = `SELECT p.*, c.slug AS category_slug, c.name AS category_nam
 
 function toPost(r: Row): Post {
   return {
-    id: r.id as number,
+    id: Number(r.id),
     slug: r.slug as string,
     title: r.title as string,
     summary: r.summary as string,
@@ -70,10 +68,10 @@ function toPost(r: Row): Post {
     body: r.body as string,
     bodyFormat: (r.body_format as "text" | "html") ?? "text",
     status: r.status as Post["status"],
-    publishedAt: (r.published_at as number | null) ?? null,
-    createdAt: r.created_at as number,
+    publishedAt: r.published_at === null || r.published_at === undefined ? null : Number(r.published_at),
+    createdAt: Number(r.created_at),
     createdBy: (r.created_by as string | null) ?? null,
-    updatedAt: r.updated_at as number,
+    updatedAt: Number(r.updated_at),
     updatedBy: (r.updated_by as string | null) ?? null,
   };
 }
@@ -93,22 +91,21 @@ export function slugify(title: string): string {
   return slug || "bai-viet";
 }
 
-function uniqueSlug(db: Db, title: string): string {
+async function uniqueSlug(db: Db, title: string): Promise<string> {
   const base = slugify(title);
   let slug = base;
-  for (let n = 2; db.prepare("SELECT 1 FROM posts WHERE slug = ?").get(slug); n++) slug = `${base}-${n}`;
+  for (let n = 2; await db.queryOne("SELECT 1 FROM posts WHERE slug = $1", [slug]); n++) slug = `${base}-${n}`;
   return slug;
 }
 
 /** Mã mục → id; không truyền mã thì lấy mục đầu tiên. Mã lạ (hoặc mục đã bị xoá) là lỗi người nhập. */
-function categoryId(db: Db, slug: string | undefined): number {
-  const row = (
+async function categoryId(db: Db, slug: string | undefined): Promise<number> {
+  const row =
     slug === undefined
-      ? db.prepare("SELECT id FROM categories ORDER BY position, id LIMIT 1").get()
-      : db.prepare("SELECT id FROM categories WHERE slug = ?").get(slug)
-  ) as { id: number } | undefined;
+      ? await db.queryOne<{ id: number | string }>("SELECT id FROM categories ORDER BY position, id LIMIT 1")
+      : await db.queryOne<{ id: number | string }>("SELECT id FROM categories WHERE slug = $1", [slug]);
   if (!row) throw new PostError("category", "Hãy chọn mục cho bài viết.");
-  return row.id;
+  return Number(row.id);
 }
 
 function clean(input: PostInput): PostInput {
@@ -129,162 +126,207 @@ function clean(input: PostInput): PostInput {
   return { title, summary, body, category };
 }
 
-export function createPost(db: Db, input: PostInput, actor: Actor, now: number = Date.now()): Post {
+export async function createPost(db: Db, input: PostInput, actor: Actor, now: number = Date.now()): Promise<Post> {
   const v = clean(input);
-  const categoryRef = categoryId(db, v.category);
-  const slug = uniqueSlug(db, v.title);
-  const info = db
-    .prepare(
-      `INSERT INTO posts (slug, title, summary, category_id, body, body_format, status, created_at, created_by, updated_at, updated_by)
-       VALUES (?, ?, ?, ?, ?, 'html', 'draft', ?, ?, ?, ?)`,
-    )
-    .run(slug, v.title, v.summary, categoryRef, v.body, now, actor.username, now, actor.username);
-  const id = Number(info.lastInsertRowid);
-  audit(db, actor, "post_created", String(id), { title: v.title }, now);
-  return getPostById(db, id)!;
+  const categoryRef = await categoryId(db, v.category);
+  const slug = await uniqueSlug(db, v.title);
+  const inserted = await db.queryOne<{ id: number | string }>(
+    `INSERT INTO posts (slug, title, summary, category_id, body, body_format, status, created_at, created_by, updated_at, updated_by)
+     VALUES ($1, $2, $3, $4, $5, 'html', 'draft', $6, $7, $8, $9) RETURNING id`,
+    [slug, v.title, v.summary, categoryRef, v.body, now, actor.username, now, actor.username],
+  );
+  const id = Number(inserted!.id);
+  await audit(db, actor, "post_created", String(id), { title: v.title }, now);
+  return (await getPostById(db, id))!;
 }
 
 /** Đường dẫn (slug) giữ nguyên khi sửa tiêu đề, để link đã chia sẻ không chết. */
-export function updatePost(db: Db, id: number, input: PostInput, actor: Actor, now: number = Date.now()): Post {
+export async function updatePost(
+  db: Db,
+  id: number,
+  input: PostInput,
+  actor: Actor,
+  now: number = Date.now(),
+): Promise<Post> {
   const v = clean(input);
-  const existing = getPostById(db, id);
+  const existing = await getPostById(db, id);
   if (!existing) throw new PostError("not_found", "Bài viết không tồn tại.");
   // Không truyền mục khi sửa thì giữ mục hiện tại.
-  const categoryRef = categoryId(db, v.category ?? existing.category);
-  db.prepare("UPDATE posts SET title=?, summary=?, category_id=?, body=?, body_format='html', updated_at=?, updated_by=? WHERE id=?").run(
-    v.title,
-    v.summary,
-    categoryRef,
-    v.body,
-    now,
-    actor.username,
-    id,
+  const categoryRef = await categoryId(db, v.category ?? existing.category);
+  await db.query(
+    "UPDATE posts SET title=$1, summary=$2, category_id=$3, body=$4, body_format='html', updated_at=$5, updated_by=$6 WHERE id=$7",
+    [v.title, v.summary, categoryRef, v.body, now, actor.username, id],
   );
-  audit(db, actor, "post_updated", String(id), { title: v.title }, now);
-  return getPostById(db, id)!;
+  await audit(db, actor, "post_updated", String(id), { title: v.title }, now);
+  return (await getPostById(db, id))!;
 }
 
 /**
  * Đăng bài cần có nội dung; bài có ảnh còn cần người đăng xác nhận đã được phụ huynh đồng ý cho đăng ảnh
  * các bé (`photoConsent`). Giờ đăng giữ nguyên nếu đã từng đăng.
  */
-export function setPublished(
+export async function setPublished(
   db: Db,
   id: number,
   published: boolean,
   actor: Actor,
   now: number = Date.now(),
   photoConsent = false,
-): void {
-  const post = getPostById(db, id);
+): Promise<void> {
+  const post = await getPostById(db, id);
   if (!post) throw new PostError("not_found", "Bài viết không tồn tại.");
   if (published && bodyText(post) === "") throw new PostError("empty", "Bài viết chưa có nội dung nên chưa thể đăng.");
-  const hasImages = listImages(db, id).length > 0;
+  const hasImages = (await listImages(db, id)).length > 0;
   if (published && hasImages && !photoConsent)
     throw new PostError("consent", "Hãy tích xác nhận đã được phụ huynh đồng ý cho đăng ảnh các bé trước khi đăng.");
-  db.prepare(
-    "UPDATE posts SET status=?, published_at=COALESCE(published_at, ?), updated_at=?, updated_by=? WHERE id=?",
-  ).run(published ? "published" : "draft", published ? now : null, now, actor.username, id);
-  audit(db, actor, published ? "post_published" : "post_unpublished", String(id), {
-    title: post.title,
-    ...(published && hasImages ? { photoConsent: true } : {}),
-  }, now);
+  await db.query(
+    "UPDATE posts SET status=$1, published_at=COALESCE(published_at, $2), updated_at=$3, updated_by=$4 WHERE id=$5",
+    [published ? "published" : "draft", published ? now : null, now, actor.username, id],
+  );
+  await audit(
+    db,
+    actor,
+    published ? "post_published" : "post_unpublished",
+    String(id),
+    {
+      title: post.title,
+      ...(published && hasImages ? { photoConsent: true } : {}),
+    },
+    now,
+  );
 }
 
 /** Trả về danh sách file ảnh đã gỡ khỏi DB để nơi gọi xoá file thật. */
-export function deletePost(db: Db, id: number, actor: Actor, now: number = Date.now()): string[] {
-  const post = getPostById(db, id);
+export async function deletePost(db: Db, id: number, actor: Actor, now: number = Date.now()): Promise<string[]> {
+  const post = await getPostById(db, id);
   if (!post) throw new PostError("not_found", "Bài viết không tồn tại.");
-  const files = listImages(db, id).map((image) => image.file);
-  db.prepare("DELETE FROM posts WHERE id = ?").run(id);
-  audit(db, actor, "post_deleted", String(id), { title: post.title }, now);
+  const files = (await listImages(db, id)).map((image) => image.file);
+  await db.query("DELETE FROM posts WHERE id = $1", [id]);
+  await audit(db, actor, "post_deleted", String(id), { title: post.title }, now);
   return files;
 }
 
-export function getPostById(db: Db, id: number): Post | null {
-  const r = db.prepare(`${SELECT_POST} WHERE p.id = ?`).get(id) as Row | undefined;
+export async function getPostById(db: Db, id: number): Promise<Post | null> {
+  const r = await db.queryOne(`${SELECT_POST} WHERE p.id = $1`, [id]);
   return r ? toPost(r) : null;
 }
 
 /** Chỉ bài đã đăng; nháp trả về null để địa chỉ công khai không lộ bài chưa xong. */
-export function getPublishedBySlug(db: Db, slug: string): Post | null {
-  const r = db.prepare(`${SELECT_POST} WHERE p.slug = ? AND p.status = 'published'`).get(slug) as Row | undefined;
+export async function getPublishedBySlug(db: Db, slug: string): Promise<Post | null> {
+  const r = await db.queryOne(`${SELECT_POST} WHERE p.slug = $1 AND p.status = 'published'`, [slug]);
   return r ? toPost(r) : null;
 }
 
-export function listPosts(db: Db): Post[] {
-  return (db.prepare(`${SELECT_POST} ORDER BY p.updated_at DESC, p.id DESC`).all() as Row[]).map(toPost);
+export async function listPosts(db: Db): Promise<Post[]> {
+  const rows = await db.query(`${SELECT_POST} ORDER BY p.updated_at DESC, p.id DESC`);
+  return rows.map(toPost);
 }
 
 /** Bài đã đăng, mới nhất trước; truyền mã mục `category` để chỉ lấy một mục. */
-export function listPublished(db: Db, page = 1, perPage = POSTS_POLICY.perPage, category?: string): Post[] {
+export async function listPublished(
+  db: Db,
+  page = 1,
+  perPage = POSTS_POLICY.perPage,
+  category?: string,
+): Promise<Post[]> {
   const offset = (Math.max(1, page) - 1) * perPage;
-  const where = category ? "p.status='published' AND c.slug=?" : "p.status='published'";
-  const args = category ? [category, perPage, offset] : [perPage, offset];
-  return (
-    db.prepare(`${SELECT_POST} WHERE ${where} ORDER BY p.published_at DESC, p.id DESC LIMIT ? OFFSET ?`).all(...args) as Row[]
-  ).map(toPost);
+  const rows = category
+    ? await db.query(
+        `${SELECT_POST} WHERE p.status='published' AND c.slug=$1 ORDER BY p.published_at DESC, p.id DESC LIMIT $2 OFFSET $3`,
+        [category, perPage, offset],
+      )
+    : await db.query(
+        `${SELECT_POST} WHERE p.status='published' ORDER BY p.published_at DESC, p.id DESC LIMIT $1 OFFSET $2`,
+        [perPage, offset],
+      );
+  return rows.map(toPost);
 }
 
-export function countPublished(db: Db, category?: string): number {
-  const row = (
-    category
-      ? db.prepare("SELECT COUNT(*) AS n FROM posts p JOIN categories c ON c.id = p.category_id WHERE p.status='published' AND c.slug=?").get(category)
-      : db.prepare("SELECT COUNT(*) AS n FROM posts WHERE status='published'").get()
-  ) as { n: number };
-  return row.n;
+export async function countPublished(db: Db, category?: string): Promise<number> {
+  const row = category
+    ? await db.queryOne<{ n: number | string }>(
+        "SELECT COUNT(*) AS n FROM posts p JOIN categories c ON c.id = p.category_id WHERE p.status='published' AND c.slug=$1",
+        [category],
+      )
+    : await db.queryOne<{ n: number | string }>("SELECT COUNT(*) AS n FROM posts WHERE status='published'");
+  return Number(row?.n ?? 0);
 }
 
 // ---------- Ảnh ----------
 
 function toImage(r: Row): PostImage {
   return {
-    id: r.id as number,
-    postId: r.post_id as number,
+    id: Number(r.id),
+    postId: Number(r.post_id),
     file: r.file as string,
     caption: r.caption as string,
-    position: r.position as number,
+    position: Number(r.position),
   };
 }
 
-export function listImages(db: Db, postId: number): PostImage[] {
-  return (
-    db.prepare("SELECT * FROM post_images WHERE post_id = ? ORDER BY position, id").all(postId) as Row[]
-  ).map(toImage);
+export async function listImages(db: Db, postId: number): Promise<PostImage[]> {
+  const rows = await db.query("SELECT * FROM post_images WHERE post_id = $1 ORDER BY position, id", [postId]);
+  return rows.map(toImage);
 }
 
-export function addImage(db: Db, postId: number, file: string, caption: string, actor: Actor, now: number = Date.now()): void {
-  if (!getPostById(db, postId)) throw new PostError("not_found", "Bài viết không tồn tại.");
-  const existing = listImages(db, postId);
+export async function addImage(
+  db: Db,
+  postId: number,
+  file: string,
+  caption: string,
+  actor: Actor,
+  now: number = Date.now(),
+): Promise<void> {
+  if (!(await getPostById(db, postId))) throw new PostError("not_found", "Bài viết không tồn tại.");
+  const existing = await listImages(db, postId);
   if (existing.length >= POSTS_POLICY.maxImages)
     throw new PostError("too_many_images", `Mỗi bài tối đa ${POSTS_POLICY.maxImages} ảnh.`);
   const text = caption.replace(/\s+/g, " ").trim().slice(0, POSTS_POLICY.captionMax);
   const position = existing.length === 0 ? 0 : existing[existing.length - 1].position + 1;
-  db.prepare("INSERT INTO post_images (post_id, file, caption, position) VALUES (?, ?, ?, ?)").run(postId, file, text, position);
-  db.prepare("UPDATE posts SET updated_at=?, updated_by=? WHERE id=?").run(now, actor.username, postId);
-  audit(db, actor, "post_image_added", String(postId), { file }, now);
+  await db.query("INSERT INTO post_images (post_id, file, caption, position) VALUES ($1, $2, $3, $4)", [
+    postId,
+    file,
+    text,
+    position,
+  ]);
+  await db.query("UPDATE posts SET updated_at=$1, updated_by=$2 WHERE id=$3", [now, actor.username, postId]);
+  await audit(db, actor, "post_image_added", String(postId), { file }, now);
 }
 
 /** Trả về tên file đã gỡ (hoặc null nếu không có) để nơi gọi xoá file thật. */
-export function removeImage(db: Db, postId: number, imageId: number, actor: Actor, now: number = Date.now()): string | null {
-  const r = db.prepare("SELECT * FROM post_images WHERE id = ? AND post_id = ?").get(imageId, postId) as Row | undefined;
+export async function removeImage(
+  db: Db,
+  postId: number,
+  imageId: number,
+  actor: Actor,
+  now: number = Date.now(),
+): Promise<string | null> {
+  const r = await db.queryOne("SELECT * FROM post_images WHERE id = $1 AND post_id = $2", [imageId, postId]);
   if (!r) return null;
   const image = toImage(r);
-  db.prepare("DELETE FROM post_images WHERE id = ?").run(imageId);
-  db.prepare("UPDATE posts SET updated_at=?, updated_by=? WHERE id=?").run(now, actor.username, postId);
-  audit(db, actor, "post_image_removed", String(postId), { file: image.file }, now);
+  await db.query("DELETE FROM post_images WHERE id = $1", [imageId]);
+  await db.query("UPDATE posts SET updated_at=$1, updated_by=$2 WHERE id=$3", [now, actor.username, postId]);
+  await audit(db, actor, "post_image_removed", String(postId), { file: image.file }, now);
   return image.file;
 }
 
 /** Đưa ảnh lên làm ảnh bìa (vị trí đầu). */
-export function setCover(db: Db, postId: number, imageId: number, actor: Actor, now: number = Date.now()): void {
-  const images = listImages(db, postId);
+export async function setCover(
+  db: Db,
+  postId: number,
+  imageId: number,
+  actor: Actor,
+  now: number = Date.now(),
+): Promise<void> {
+  const images = await listImages(db, postId);
   const chosen = images.find((image) => image.id === imageId);
   if (!chosen) throw new PostError("not_found", "Ảnh không thuộc bài viết này.");
   const ordered = [chosen, ...images.filter((image) => image.id !== imageId)];
-  ordered.forEach((image, index) => db.prepare("UPDATE post_images SET position = ? WHERE id = ?").run(index, image.id));
-  db.prepare("UPDATE posts SET updated_at=?, updated_by=? WHERE id=?").run(now, actor.username, postId);
-  audit(db, actor, "post_cover_set", String(postId), { image: imageId }, now);
+  for (let index = 0; index < ordered.length; index++) {
+    await db.query("UPDATE post_images SET position = $1 WHERE id = $2", [index, ordered[index].id]);
+  }
+  await db.query("UPDATE posts SET updated_at=$1, updated_by=$2 WHERE id=$3", [now, actor.username, postId]);
+  await audit(db, actor, "post_cover_set", String(postId), { image: imageId }, now);
 }
 
 // ---------- Hiển thị ----------
@@ -298,7 +340,10 @@ const escapeHtml = (text: string) =>
 export function parseBody(body: string): Block[] {
   const blocks: Block[] = [];
   for (const chunk of body.replace(/\r\n?/g, "\n").split(/\n{2,}/)) {
-    const lines = chunk.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+    const lines = chunk
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
     if (lines.length === 0) continue;
     let paragraph: string[] = [];
     const flush = () => {

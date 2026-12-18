@@ -100,28 +100,28 @@ export interface FlagState {
   updatedBy: string | null;
 }
 
-export function listFlagStates(db: Db): FlagState[] {
-  const rows = db.prepare("SELECT key, enabled, updated_at, updated_by FROM feature_flags").all() as Array<{
+export async function listFlagStates(db: Db): Promise<FlagState[]> {
+  const rows = await db.query<{
     key: string;
     enabled: number;
-    updated_at: number;
+    updated_at: number | string;
     updated_by: string | null;
-  }>;
+  }>("SELECT key, enabled, updated_at, updated_by FROM feature_flags");
   const stored = new Map(rows.map((row) => [row.key, row]));
   return FLAG_DEFS.map((def) => {
     const row = stored.get(def.key);
     return {
       def,
-      enabled: row ? row.enabled === 1 : def.default,
-      updatedAt: row?.updated_at ?? null,
+      enabled: row ? Number(row.enabled) === 1 : def.default,
+      updatedAt: row ? Number(row.updated_at) : null,
       updatedBy: row?.updated_by ?? null,
     };
   });
 }
 
-export function getFlags(db: Db): Flags {
+export async function getFlags(db: Db): Promise<Flags> {
   const flags = defaultFlags();
-  for (const state of listFlagStates(db)) flags[state.def.key as FlagKey] = state.enabled;
+  for (const state of await listFlagStates(db)) flags[state.def.key as FlagKey] = state.enabled;
   return flags;
 }
 
@@ -133,39 +133,45 @@ export class FlagError extends Error {
   }
 }
 
-export function setFlag(db: Db, key: string, enabled: boolean, actor: Actor, now: number = Date.now()): void {
+export async function setFlag(
+  db: Db,
+  key: string,
+  enabled: boolean,
+  actor: Actor,
+  now: number = Date.now(),
+): Promise<void> {
   if (!isFlagKey(key)) throw new FlagError("unknown_flag", "Tính năng này không tồn tại.");
-  const before = listFlagStates(db).find((state) => state.def.key === key)!.enabled;
-  db.prepare(
-    `INSERT INTO feature_flags (key, enabled, updated_at, updated_by) VALUES (?, ?, ?, ?)
-     ON CONFLICT(key) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-  ).run(key, enabled ? 1 : 0, now, actor.username);
+  const before = (await listFlagStates(db)).find((state) => state.def.key === key)!.enabled;
+  await db.query(
+    `INSERT INTO feature_flags (key, enabled, updated_at, updated_by) VALUES ($1, $2, $3, $4)
+     ON CONFLICT(key) DO UPDATE SET enabled = EXCLUDED.enabled, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`,
+    [key, enabled ? 1 : 0, now, actor.username],
+  );
   // Ghi cả khi bấm lại đúng trạng thái cũ: để biết ai đã bấm, nhưng đánh dấu là không đổi.
-  audit(db, actor, "flag_changed", key, { enabled, changed: before !== enabled }, now);
+  await audit(db, actor, "flag_changed", key, { enabled, changed: before !== enabled }, now);
 }
 
 // ---------- Dòng thông báo ----------
 
 const BANNER_KEY = "banner_text";
 
-export function getBannerText(db: Db): string {
-  const row = db.prepare("SELECT value FROM site_settings WHERE key = ?").get(BANNER_KEY) as
-    | { value: string }
-    | undefined;
+export async function getBannerText(db: Db): Promise<string> {
+  const row = await db.queryOne<{ value: string }>("SELECT value FROM site_settings WHERE key = $1", [BANNER_KEY]);
   return row?.value ?? "";
 }
 
-export function setBannerText(db: Db, raw: string, actor: Actor, now: number = Date.now()): string {
+export async function setBannerText(db: Db, raw: string, actor: Actor, now: number = Date.now()): Promise<string> {
   // Gộp mọi khoảng trắng và xuống dòng thành một dấu cách: thông báo là một dòng.
   const text = raw.replace(/\s+/g, " ").trim();
   if (text.length > SITE_POLICY.bannerMaxLength) {
     throw new FlagError("too_long", `Thông báo tối đa ${SITE_POLICY.bannerMaxLength} ký tự (hiện ${text.length}).`);
   }
-  db.prepare(
-    `INSERT INTO site_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-  ).run(BANNER_KEY, text, now, actor.username);
-  audit(db, actor, "banner_text_changed", null, { text }, now);
+  await db.query(
+    `INSERT INTO site_settings (key, value, updated_at, updated_by) VALUES ($1, $2, $3, $4)
+     ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`,
+    [BANNER_KEY, text, now, actor.username],
+  );
+  await audit(db, actor, "banner_text_changed", null, { text }, now);
   return text;
 }
 
@@ -174,11 +180,11 @@ export function setBannerText(db: Db, raw: string, actor: Actor, now: number = D
 const ENGINE_LEVEL_KEY = "engine_level";
 const ENGINE_SIDE_KEY = "engine_side";
 
-export function getEngineSettings(db: Db): EngineSettings {
-  const rows = db.prepare("SELECT key, value FROM site_settings WHERE key IN (?, ?)").all(ENGINE_LEVEL_KEY, ENGINE_SIDE_KEY) as Array<{
-    key: string;
-    value: string;
-  }>;
+export async function getEngineSettings(db: Db): Promise<EngineSettings> {
+  const rows = await db.query<{ key: string; value: string }>(
+    "SELECT key, value FROM site_settings WHERE key IN ($1, $2)",
+    [ENGINE_LEVEL_KEY, ENGINE_SIDE_KEY],
+  );
   const stored = new Map(rows.map((row) => [row.key, row.value]));
   const level = stored.get(ENGINE_LEVEL_KEY) ?? "";
   const side = stored.get(ENGINE_SIDE_KEY) ?? "";
@@ -189,16 +195,20 @@ export function getEngineSettings(db: Db): EngineSettings {
   };
 }
 
-export function setEngineSettings(db: Db, level: string, side: string, actor: Actor, now: number = Date.now()): EngineSettings {
+export async function setEngineSettings(
+  db: Db,
+  level: string,
+  side: string,
+  actor: Actor,
+  now: number = Date.now(),
+): Promise<EngineSettings> {
   if (!isEngineLevel(level)) throw new FlagError("bad_level", "Độ khó không hợp lệ.");
   if (!isEngineSide(side)) throw new FlagError("bad_side", "Màu quân không hợp lệ.");
-  const upsert = db.prepare(
-    `INSERT INTO site_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-  );
-  upsert.run(ENGINE_LEVEL_KEY, level, now, actor.username);
-  upsert.run(ENGINE_SIDE_KEY, side, now, actor.username);
-  audit(db, actor, "engine_settings_changed", null, { level, side }, now);
+  const upsertSql = `INSERT INTO site_settings (key, value, updated_at, updated_by) VALUES ($1, $2, $3, $4)
+     ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`;
+  await db.query(upsertSql, [ENGINE_LEVEL_KEY, level, now, actor.username]);
+  await db.query(upsertSql, [ENGINE_SIDE_KEY, side, now, actor.username]);
+  await audit(db, actor, "engine_settings_changed", null, { level, side }, now);
   return { level, side };
 }
 
@@ -213,15 +223,14 @@ export interface SiteConfig {
 }
 
 /**
- * Cấu hình trang chủ đọc ở mỗi request. DB hỏng hay thiếu file thì trang vẫn dựng được với mặc
- * định, không trả lỗi 500 cho phụ huynh; lỗi được ghi ra log của server để người vận hành thấy.
+ * Cấu hình trang chủ đọc ở mỗi request. DB hỏng hay thiếu biến môi trường thì trang vẫn dựng được
+ * với mặc định, không trả lỗi 500 cho phụ huynh; lỗi được ghi ra log của server để người vận hành thấy.
  */
-export function loadSiteConfig(open: () => Db): SiteConfig {
+export async function loadSiteConfig(open: () => Db): Promise<SiteConfig> {
   try {
     const db = open();
-    const flags = getFlags(db);
-    const text = getBannerText(db);
-    return { flags, engine: getEngineSettings(db), banner: flags.banner && text !== "" ? text : null };
+    const [flags, text, engine] = await Promise.all([getFlags(db), getBannerText(db), getEngineSettings(db)]);
+    return { flags, engine, banner: flags.banner && text !== "" ? text : null };
   } catch (error) {
     console.error("[site-config] không đọc được cấu hình, dùng mặc định:", error);
     return { flags: defaultFlags(), engine: { ...DEFAULT_ENGINE_SETTINGS }, banner: null };

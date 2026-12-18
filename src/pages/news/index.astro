@@ -17,21 +17,23 @@ import NewsLead from "../../components/news/NewsLead.astro";
 import NewsSideItem from "../../components/news/NewsSideItem.astro";
 import { TAB_CLASS } from "../../components/news/ui";
 import { countPublished, listImages, listPublished } from "../../server/posts";
+import { uploadUrl } from "../../server/uploads";
 
 const db = getDb();
 // Chỉ mục đã có bài mới hiện ở thanh lọc; mã lạ trên địa chỉ thì coi như xem tất cả.
-const categories = listPublishedCategories(db);
+const categories = await listPublishedCategories(db);
 const allTotal = categories.reduce((sum, c) => sum + c.published, 0);
 const requestedCategory = Astro.url.searchParams.get("category");
-const requestedRow = requestedCategory ? getCategoryBySlug(db, requestedCategory) : null;
+const requestedRow = requestedCategory ? await getCategoryBySlug(db, requestedCategory) : null;
 // Mục có thật nhưng chưa có bài vẫn hiện trang "chưa có bài" thay vì đổ về tất cả.
 const current = requestedRow ?? undefined;
 const category = current?.slug;
-const total = current ? countPublished(db, current.slug) : allTotal;
+const total = current ? await countPublished(db, current.slug) : allTotal;
 const pages = Math.max(1, Math.ceil(total / POSTS_POLICY.perPage));
 const requested = Number(Astro.url.searchParams.get("page") ?? 1);
 const page = Number.isInteger(requested) ? Math.min(Math.max(requested, 1), pages) : 1;
-const posts = listPublished(db, page, POSTS_POLICY.perPage, category).map((post) => ({ post, cover: listImages(db, post.id)[0] ?? null }));
+const rawPosts = await listPublished(db, page, POSTS_POLICY.perPage, category);
+const posts = await Promise.all(rawPosts.map(async (post) => ({ post, cover: (await listImages(db, post.id))[0] ?? null })));
 // Trang đầu: bài nổi bật + ba bài kế bên; còn lại (và các trang sau) là lưới thẻ.
 const lead = page === 1 ? posts[0] : undefined;
 const rest = lead ? posts.slice(1) : posts;
@@ -100,7 +102,7 @@ const heading = current ? current.name : "Tin tức & Góc học tập";
               <li>
                 <a href={`/news/${post.slug}`} class="group block">
                   {cover ? (
-                    <img src={`/uploads/${cover.file}`} alt="" width="448" height="336" loading="lazy" class="aspect-[4/3] w-full bg-slate-100 object-cover" />
+                    <img src={uploadUrl(cover.file)} alt="" width="448" height="336" loading="lazy" class="aspect-[4/3] w-full bg-slate-100 object-cover" />
                   ) : (
                     <div class="aspect-[4/3] w-full bg-brand-50" aria-hidden="true"></div>
                   )}
